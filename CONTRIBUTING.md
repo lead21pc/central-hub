@@ -21,3 +21,5 @@ English is canonical for public documentation, the default UI, application-owned
 Default tests do not call real providers when opt-in variables are unset. Do not run ignored Rust tests or enable live tests by default. Opt in only as described in [docs/testing.md](docs/testing.md), after reviewing credentials, costs, and data access/transmission. Do not use real accounts in CI.
 
 Do not commit credentials, `.env` files, app-data, real session transcripts/exports, backup/recovery data, or live reports/logs. Review new files and diffs before submitting. Fixtures must use clearly identifiable synthetic data. Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+
+Unless explicitly stated otherwise, contributions are submitted under the repository's current license, MPL-2.0.

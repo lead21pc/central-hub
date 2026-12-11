@@ -5,7 +5,7 @@
 - Created: 2026-12-11.
 - The current icon was created specifically for Central Hub as an original, project-owned asset. The SVG was written directly using `rect`, `line`, `circle`, and flat colors. It does not use the previous icon as a basis, third-party logos/icons/brands, icon libraries, fonts, or embedded images.
 - PNG/ICO outputs are generated from the canonical SVG using the project's existing Tauri CLI 2.13.0. Derived assets are not edited manually.
-- The asset is distributed under the project MIT license in `LICENSE`; there is no separate asset license.
+- The asset in current development and future releases is distributed under the project MPL-2.0 license in `LICENSE`; there is no separate asset license. The copy distributed with v1.0.0 remains under the MIT License granted for that release.
 
 From the `Central-Hub-App` directory, generate into a temporary directory outside the repository:
 

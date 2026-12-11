@@ -95,4 +95,8 @@ The Windows workflow in `.github/workflows/ci.yml` expects this source package a
 
 ## License and icon
 
-Source code is distributed under the [MIT License](LICENSE), preserving existing attribution. The previous icon has been replaced with an original, project-owned asset created specifically for Central Hub and distributed under the same MIT license. Its canonical source is [src-tauri/icons/source.svg](src-tauri/icons/source.svg). The PNG/ICO assets are generated from that source; no third-party logo or icon asset is used. See [the provenance record](src-tauri/icons/PROVENANCE.md) for authorship, licensing, and regeneration details.
+Copyright (c) 2026 lead21pc. Current development and future releases are distributed under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE). This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+Central Hub v1.0.0 was released under the [MIT License](https://github.com/lead21pc/central-hub/blob/v1.0.0/LICENSE); that MIT grant remains applicable to that release. The license change applies to subsequent development and future releases, even while source version metadata remains `1.0.0`.
+
+The previous icon has been replaced with an original, project-owned asset created specifically for Central Hub and distributed under the current project license. Its canonical source is [src-tauri/icons/source.svg](src-tauri/icons/source.svg). The PNG/ICO assets are generated from that source; no third-party logo or icon asset is used. See [the provenance record](src-tauri/icons/PROVENANCE.md) for authorship, licensing, and regeneration details.
