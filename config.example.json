@@ -1,0 +1,60 @@
+{
+  "activeMainProfileId": "openai-default",
+  "ais": {
+    "braveSecretRef": "ais:brave"
+  },
+  "fallback": {
+    "enabled": true,
+    "apiProfileId": "openai-default"
+  },
+  "profiles": [
+    {
+      "id": "openai-default",
+      "name": "OpenAI-compatible (Example)",
+      "kind": "openai-compatible",
+      "baseUrl": "https://api.openai.com/v1",
+      "model": "gpt-4.1-mini",
+      "apiMode": "chat_completions",
+      "secretRef": "profile:openai-default",
+      "supportsTemperature": false,
+      "supportsJsonMode": true,
+      "streaming": true
+    },
+    {
+      "id": "ollama-local",
+      "name": "Ollama local (Example)",
+      "kind": "openai-compatible",
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "model": "qwen2.5:14b",
+      "apiMode": "chat_completions",
+      "secretRef": "",
+      "supportsTemperature": true,
+      "supportsJsonMode": true,
+      "streaming": true
+    },
+    {
+      "id": "codex-sub",
+      "name": "Codex CLI (Subscription)",
+      "kind": "cli-codex",
+      "baseUrl": "",
+      "model": "",
+      "apiMode": "responses",
+      "secretRef": "",
+      "supportsTemperature": false,
+      "supportsJsonMode": true,
+      "streaming": true
+    },
+    {
+      "id": "claude-sub",
+      "name": "Claude CLI (Subscription)",
+      "kind": "cli-claude",
+      "baseUrl": "",
+      "model": "sonnet",
+      "apiMode": "chat_completions",
+      "secretRef": "",
+      "supportsTemperature": false,
+      "supportsJsonMode": true,
+      "streaming": true
+    }
+  ]
+}

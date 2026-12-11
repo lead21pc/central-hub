@@ -1,0 +1,52 @@
+# Testing harnesses
+
+## Default tests do not use real providers
+
+`pnpm test` runs Vitest with mocks, fixtures, and HTTP loopback servers. The three groups below use `it.runIf` and are skipped unless their opt-in variables are set. `cargo test --locked --manifest-path src-tauri/Cargo.toml` skips Rust `#[ignore]` tests. Offline verification needs no API key, Brave access, or CLI login, and does not verify real providers/models. Installing dependencies may still require network access.
+
+Before offline testing, ensure `CENTRAL_HUB_API_BINARY`, `CENTRAL_HUB_LIVE_BINARY`, and `CENTRAL_HUB_COMPAT_DATA` are unset. Do not use `--ignored` or `--include-ignored` in CI.
+
+## Real API: initial resolution
+
+Source: `src/hub/__tests__/specialistApiLive.test.ts` and Rust helper `http_net::tests::live_initial_resolution_api_request`.
+
+| Variable | Meaning |
+| --- | --- |
+| `CENTRAL_HUB_API_BINARY` | Path to the **Rust test executable**, not the app EXE. Setting it enables the API group. |
+| `CENTRAL_HUB_API_PROFILE` | Existing `openai-compatible` profile ID from settings. |
+| `CENTRAL_HUB_API_REPORT` | JSON report output path. Choose a location outside the source tree and create its parent directory first. |
+| `CENTRAL_HUB_API_REQUEST` | Temporary request file passed to the Rust helper by the harness; no manual setting is needed when running Vitest. |
+
+The harness and helper read `%APPDATA%\com.centralhub.app\settings.json`. The helper uses real credentials from Windows Credential Manager and validates profile/endpoint binding. The application's `CENTRAL_HUB_APPDATA_DIR` does not override this settings path. This group makes at most three API calls for three initial resolutions, stopping before specialist reevaluation; **it may consume API credit**. Reports include instructions, messages, model output, usage, profile information, and errors. Review and redact them before sharing through Git or public issues.
+
+## Real model through Codex CLI
+
+Source: `src/hub/__tests__/informationLive.test.ts` and Rust helper `cli_bridge::tests::live_information_core_request`.
+
+| Variable | Meaning |
+| --- | --- |
+| `CENTRAL_HUB_LIVE_BINARY` | Rust test executable; setting it enables the real-model smoke group. |
+| `CENTRAL_HUB_LIVE_CASES` | Comma-separated case IDs. Unset means all cases; for example, `stable` limits execution to one case. |
+| `CENTRAL_HUB_SMOKE_REQUEST` | Temporary request file passed to the Rust helper by the harness. |
+
+This group reads `%APPDATA%\com.centralhub.app\settings.json`, requires a `cli-codex` Main profile, and needs an installed CLI in PATH with its own authentication. It uses the production adapter/native transport and may consume subscription quota or incur charges according to the CLI account. The application credential store does not sign into the CLI. SEARCH/READ use controlled observations or unavailable tools in this smoke test; **this does not verify real web access**. Console output prefixed `LIVE_SMOKE` may contain input, answers, tasks/decisions, traces, and errors. Collected logs are sensitive data too.
+
+## Real local data: compatibility
+
+`CENTRAL_HUB_COMPAT_DATA` enables the test in `src/hub/__tests__/informationCore.test.ts` and points to a directory containing an existing `sessions.json`. The test reads and normalizes it in memory, compares session/message counts and content, and does not write the file, call providers, or consume API credit. Data may contain real conversations and may appear in assertion failures. Prefer a redacted copy outside the source tree; do not commit the copy or logs.
+
+## Explicit opt-in
+
+These are optional instructions, not default verification steps. Proceed only after accepting the costs and data destinations for the relevant group:
+
+1. Build the test executable without running tests: `cargo test --locked --manifest-path src-tauri/Cargo.toml --no-run`. Use the library test `.exe` path reported by Cargo that contains the helper above, not the application EXE or the `main` test executable.
+2. For API tests, set `CENTRAL_HUB_API_BINARY`, `CENTRAL_HUB_API_PROFILE`, and `CENTRAL_HUB_API_REPORT` in the PowerShell session used for that run. For Codex, set `CENTRAL_HUB_LIVE_BINARY` and optionally `CENTRAL_HUB_LIVE_CASES`. Check settings/accounts first; do not copy keys into harness variables.
+3. Run the specific group: `pnpm test -- src/hub/__tests__/specialistApiLive.test.ts` or `pnpm test -- src/hub/__tests__/informationLive.test.ts`. The harness invokes the Rust helper with `--ignored --exact`; do not run all ignored tests.
+4. For compatibility, set only `CENTRAL_HUB_COMPAT_DATA`, then run `pnpm test -- src/hub/__tests__/informationCore.test.ts`.
+5. Unset opt-in variables afterward or close that terminal. Review and redact reports/logs before sharing.
+
+Rust also contains ignored probes for live subscription, account/environment, and Codex processes. They are outside offline qualification. Do not use `cargo test -- --ignored` as a default safe test suite.
+
+## Desktop fixture without real services
+
+`node scripts/m62-desktop-fixture.mjs` creates temporary app-data and a loopback server, then prints their paths/endpoint. Set `CENTRAL_HUB_APPDATA_DIR` for the application process to that temporary directory and open the desktop application to check the UI; the fixture needs no API key. This override is separate from the fixed settings paths of the model harnesses above. Stop the fixture when finished; do not commit its temporary directory or generated data.

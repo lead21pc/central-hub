@@ -1,0 +1,25 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+*.tsbuildinfo
+
+# Secrets & local runtime files (NEVER commit to monorepo)
+.env
+.env.*
+*.local.json
+*secret*.json
+*secret*.yaml
+*secret*.yml
+*secret*.txt
+*credentials*.json
+config.json
+settings.json
+.cache/
+sessions/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.log

@@ -1,0 +1,71 @@
+import type { ProviderProfile } from "../hub/types";
+
+export type PresetDef = Omit<ProviderProfile, "id" | "secretRef"> & { needsKey: boolean };
+
+export const PRESETS: Record<string, PresetDef> = {
+  openai: {
+    name: "OpenAI",
+    kind: "openai-compatible",
+    baseUrl: "https://api.openai.com/v1",
+    model: "gpt-4.1-mini",
+    apiMode: "chat_completions",
+    supportsTemperature: false,
+    supportsJsonMode: true,
+    streaming: true,
+    needsKey: true,
+  },
+  openrouter: {
+    name: "OpenRouter",
+    kind: "openai-compatible",
+    baseUrl: "https://openrouter.ai/api/v1",
+    model: "openai/gpt-4.1-mini",
+    apiMode: "chat_completions",
+    supportsTemperature: true,
+    supportsJsonMode: true,
+    streaming: true,
+    needsKey: true,
+  },
+  kimi: {
+    name: "Kimi", kind: "openai-compatible", baseUrl: "https://api.moonshot.ai/v1",
+    model: "kimi-k3.1-pro", apiMode: "chat_completions", supportsTemperature: false,
+    supportsJsonMode: true, streaming: true, needsKey: true,
+  },
+  gemini: {
+    name: "Gemini", kind: "openai-compatible", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    model: "gemini-4-hydrogen", apiMode: "chat_completions", supportsTemperature: false,
+    supportsJsonMode: true, streaming: true, needsKey: true,
+  },
+  ollama: {
+    name: "Ollama (Local)",
+    kind: "openai-compatible",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    model: "qwen2.5:14b",
+    apiMode: "chat_completions",
+    supportsTemperature: true,
+    supportsJsonMode: true,
+    streaming: true,
+    needsKey: false,
+  },
+  codex: {
+    name: "Codex CLI (Subscription)",
+    kind: "cli-codex",
+    baseUrl: "",
+    model: "",
+    apiMode: "responses",
+    supportsTemperature: false,
+    supportsJsonMode: true,
+    streaming: true,
+    needsKey: false,
+  },
+  claude: {
+    name: "Claude CLI (Subscription)",
+    kind: "cli-claude",
+    baseUrl: "",
+    model: "sonnet",
+    apiMode: "chat_completions",
+    supportsTemperature: false,
+    supportsJsonMode: true,
+    streaming: true,
+    needsKey: false,
+  },
+};
