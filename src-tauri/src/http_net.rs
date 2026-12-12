@@ -9,7 +9,7 @@ use reqwest::header::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::future::Future;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
@@ -40,6 +40,78 @@ fn is_cancelled(rx: &Option<watch::Receiver<bool>>) -> bool {
 const MAX_SAFE_FETCH_BYTES: usize = 2 * 1024 * 1024; // 2 MB cap
 const MAX_SAFE_REDIRECTS: usize = 5;
 const MAX_STREAM_LINE_BYTES: usize = 4 * 1024 * 1024; // 4 MiB buffered line cap
+const MAX_API_HTTP_RESPONSE_BYTES: usize = 16 * 1024 * 1024; // 16 MiB cap for JSON / Brave API bodies
+const MAX_HTTP_ERROR_BODY_BYTES: usize = 64 * 1024; // 64 KiB diagnostic cap for HTTP >= 400 error bodies
+
+fn decode_utf8_prefix_lossy(bytes: &[u8]) -> String {
+    let mut end = bytes.len();
+    for back in 0..=3.min(bytes.len()) {
+        let candidate = bytes.len() - back;
+        match std::str::from_utf8(&bytes[..candidate]) {
+            Ok(s) => return s.to_string(),
+            Err(e) if e.error_len().is_none() => {
+                end = candidate;
+                continue;
+            }
+            Err(_) => {
+                end = bytes.len();
+                break;
+            }
+        }
+    }
+    String::from_utf8_lossy(&bytes[..end]).into_owned()
+}
+
+async fn read_bounded_response_text(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    truncate_on_limit: bool,
+    cancel_rx: &mut Option<watch::Receiver<bool>>,
+    cancel_msg: &str,
+    read_err_prefix: &str,
+    secrets: &[&str],
+) -> Result<String, String> {
+    let mut stream = resp.bytes_stream();
+    let mut buf: Vec<u8> = Vec::new();
+    let mut truncated = false;
+
+    loop {
+        let next = tokio::select! {
+            _ = wait_for_cancel(cancel_rx) => {
+                return Err(format_post_dispatch_cancel(cancel_msg));
+            }
+            item = stream.next() => item,
+        };
+        match next {
+            Some(Ok(chunk)) => {
+                if buf.len().saturating_add(chunk.len()) > max_bytes {
+                    if truncate_on_limit {
+                        let remaining = max_bytes.saturating_sub(buf.len());
+                        buf.extend_from_slice(&chunk[..remaining]);
+                        truncated = true;
+                        break;
+                    }
+                    return Err(format!(
+                        "{read_err_prefix}: response exceeded maximum allowed size ({max_bytes} bytes)"
+                    ));
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            Some(Err(e)) => {
+                return Err(sanitize_error_text(&format!("{read_err_prefix}: {e}"), secrets));
+            }
+            None => break,
+        }
+    }
+
+    if truncated {
+        let mut text = decode_utf8_prefix_lossy(&buf);
+        text.push_str(" [truncated]");
+        Ok(text)
+    } else {
+        Ok(String::from_utf8_lossy(&buf).into_owned())
+    }
+}
 const SUPPORTED_READ_CONTENT_TYPES: [&str; 8] = [
     "text/html",
     "application/xhtml+xml",
@@ -145,13 +217,19 @@ pub fn sanitize_error_text(raw: &str, secrets: &[&str]) -> String {
             chars = &rest[skip..];
             continue;
         }
-        if chars.starts_with("sk-") && chars.len() >= 10 {
-            redacted.push_str("[REDACTED]");
-            let skip = chars
+        if chars.starts_with("sk-") {
+            let at_token_boundary = redacted
+                .chars()
+                .next_back()
+                .map_or(true, |prev| !(prev.is_ascii_alphanumeric() || prev == '_'));
+            let token_len = chars
                 .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
                 .unwrap_or(chars.len());
-            chars = &chars[skip..];
-            continue;
+            if at_token_boundary && token_len >= 10 {
+                redacted.push_str("[REDACTED]");
+                chars = &chars[token_len..];
+                continue;
+            }
         }
         let ch = chars.chars().next().unwrap();
         redacted.push(ch);
@@ -247,17 +325,22 @@ async fn execute_json_request_inner(
     }
 
     let status_code = status.as_u16();
-    let raw_body = tokio::select! {
-        _ = wait_for_cancel(&mut cancel_rx) => {
-            return Err(format_post_dispatch_cancel(
-                "Stopped while reading the HTTP response; the provider may continue processing.",
-            ));
-        }
-        res = resp.text() => {
-            res.map_err(|e| sanitize_error_text(&format!("Could not read the endpoint response: {e}"), &secrets))?
-        }
-    };
-    let safe_body = if status_code >= 400 {
+    let is_error = status_code >= 400;
+    let raw_body = read_bounded_response_text(
+        resp,
+        if is_error {
+            MAX_HTTP_ERROR_BODY_BYTES
+        } else {
+            MAX_API_HTTP_RESPONSE_BYTES
+        },
+        is_error,
+        &mut cancel_rx,
+        "Stopped while reading the HTTP response; the provider may continue processing.",
+        "Could not read the endpoint response",
+        &secrets,
+    )
+    .await?;
+    let safe_body = if is_error {
         sanitize_error_text(&raw_body, &secrets)
     } else {
         raw_body
@@ -327,13 +410,20 @@ where
 
     let status_code = status.as_u16();
     if status_code >= 400 {
-        let err_body = tokio::select! {
-            _ = wait_for_cancel(&mut cancel_rx) => {
-                return Err(format_post_dispatch_cancel(
-                    "Stopped while reading the stream error response; the provider may continue processing.",
-                ));
-            }
-            res = resp.text() => res.unwrap_or_default()
+        let err_body = match read_bounded_response_text(
+            resp,
+            MAX_HTTP_ERROR_BODY_BYTES,
+            true,
+            &mut cancel_rx,
+            "Stopped while reading the stream error response; the provider may continue processing.",
+            "Could not read the stream error response",
+            &secrets,
+        )
+        .await
+        {
+            Ok(body) => body,
+            Err(err) if is_cancelled(&cancel_rx) => return Err(err),
+            Err(_) => String::new(),
         };
         return Ok(HttpJsonResponse {
             status: status_code,
@@ -532,6 +622,25 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
         }
         IpAddr::V6(v6) => {
             let seg = v6.segments();
+            let embedded_v4_blocked = |hi: u16, lo: u16| -> bool {
+                let v4 = Ipv4Addr::new(
+                    (hi >> 8) as u8,
+                    (hi & 0xff) as u8,
+                    (lo >> 8) as u8,
+                    (lo & 0xff) as u8,
+                );
+                is_blocked_ip(IpAddr::V4(v4))
+            };
+            // IPv4-compatible ::/96 (RFC 4291 deprecated)
+            let is_v4_compat = seg[0..6] == [0, 0, 0, 0, 0, 0] && embedded_v4_blocked(seg[6], seg[7]);
+            // NAT64 well-known prefix 64:ff9b::/96 (RFC 6052)
+            let is_nat64 = seg[0] == 0x0064
+                && seg[1] == 0xff9b
+                && seg[2..6] == [0, 0, 0, 0]
+                && embedded_v4_blocked(seg[6], seg[7]);
+            // 6to4 prefix 2002::/16 (RFC 3056)
+            let is_6to4 = seg[0] == 0x2002 && embedded_v4_blocked(seg[1], seg[2]);
+
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
@@ -541,6 +650,9 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
                 || (seg[0] & 0xffc0) == 0xfe80
                 // IPv4-mapped ::ffff:0:0/96 -> check mapped IPv4
                 || v6.to_ipv4_mapped().map(|v4| is_blocked_ip(IpAddr::V4(v4))).unwrap_or(false)
+                || is_v4_compat
+                || is_nat64
+                || is_6to4
         }
     }
 }
@@ -887,7 +999,7 @@ pub async fn brave_web_search(
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .map(|id| active_requests.register(id));
-    let mut cancel_rx = _guard.as_ref().map(|g| g.receiver());
+    let cancel_rx = _guard.as_ref().map(|g| g.receiver());
 
     if is_cancelled(&cancel_rx) {
         return Err(format_pre_dispatch_cancel(
@@ -902,10 +1014,29 @@ pub async fn brave_web_search(
     let key_ref = secret_ref.unwrap_or_else(|| "ais:brave".to_string());
     let api_key = resolve_secret_internal(&key_ref)?
         .ok_or_else(|| "Brave Search API key is not configured in Windows Credential Manager.".to_string())?;
-    let secrets = [api_key.trim()];
 
     let n = count.unwrap_or(8).clamp(1, 20);
-    let mut url = reqwest::Url::parse("https://api.search.brave.com/res/v1/web/search")
+    brave_web_search_inner(
+        "https://api.search.brave.com/res/v1/web/search",
+        &api_key,
+        q,
+        n.into(),
+        cancel_rx,
+        MAX_API_HTTP_RESPONSE_BYTES,
+    )
+    .await
+}
+
+async fn brave_web_search_inner(
+    endpoint: &str,
+    api_key: &str,
+    q: &str,
+    n: usize,
+    mut cancel_rx: Option<watch::Receiver<bool>>,
+    max_response_bytes: usize,
+) -> Result<HttpJsonResponse, String> {
+    let secrets = [api_key.trim()];
+    let mut url = reqwest::Url::parse(endpoint)
         .map_err(|_| "Invalid Brave URL.".to_string())?;
     url.query_pairs_mut()
         .append_pair("q", q)
@@ -951,17 +1082,22 @@ pub async fn brave_web_search(
     }
 
     let status_code = status.as_u16();
-    let raw_body = tokio::select! {
-        _ = wait_for_cancel(&mut cancel_rx) => {
-            return Err(format_post_dispatch_cancel(
-                "Stopped while reading the Brave Search API response.",
-            ));
-        }
-        res = resp.text() => {
-            res.map_err(|e| sanitize_error_text(&format!("Could not read the Brave Search API response: {e}"), &secrets))?
-        }
-    };
-    let body = if status_code >= 400 {
+    let is_error = status_code >= 400;
+    let raw_body = read_bounded_response_text(
+        resp,
+        if is_error {
+            MAX_HTTP_ERROR_BODY_BYTES
+        } else {
+            max_response_bytes
+        },
+        is_error,
+        &mut cancel_rx,
+        "Stopped while reading the Brave Search API response.",
+        "Could not read the Brave Search API response",
+        &secrets,
+    )
+    .await?;
+    let body = if is_error {
         sanitize_error_text(&raw_body, &secrets)
     } else {
         raw_body
@@ -2167,6 +2303,233 @@ mod tests {
                     "Unexpected error for '{label}': {err}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn l3_blocks_embedded_private_ipv4_in_translation_ipv6_and_preserves_public() {
+        // Embedded loopback / RFC1918 / link-local / CGNAT in 64:ff9b::/96, 2002::/16, ::/96 must be blocked
+        for blocked in [
+            "64:ff9b::127.0.0.1",
+            "64:ff9b::10.0.0.1",
+            "64:ff9b::169.254.169.254",
+            "64:ff9b::100.64.0.1",
+            "2002:7f00:1::",
+            "2002:0a00:1::",
+            "2002:a9fe:a9fe::",
+            "2002:c0a8:0101::",
+            "::127.0.0.2",
+            "::10.0.0.1",
+            "::169.254.169.254",
+        ] {
+            let ip: IpAddr = blocked.parse().unwrap();
+            assert!(is_blocked_ip(ip), "expected blocked for {blocked}");
+        }
+
+        // Embedded public IPv4 (93.184.216.34 = 0x5db8:d822) and standard public IPv4/IPv6 remain allowed
+        for allowed in [
+            "64:ff9b::93.184.216.34",
+            "2002:5db8:d822::1",
+            "::93.184.216.34",
+            "93.184.216.34",
+            "2606:2800:220:1:248:1893:25c8:1946",
+            // Non-translation special ranges evaluated as DO NOT BLOCK
+            "198.18.0.1",
+            "192.0.0.1",
+            "240.0.0.1",
+        ] {
+            let ip: IpAddr = allowed.parse().unwrap();
+            assert!(!is_blocked_ip(ip), "expected allowed for {allowed}");
+        }
+    }
+
+    async fn spawn_http_raw_server(
+        status_line: &'static str,
+        body_chunks: Vec<Vec<u8>>,
+    ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await;
+            let total_len: usize = body_chunks.iter().map(|c| c.len()).sum();
+            let head = format!(
+                "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {total_len}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = sock.write_all(head.as_bytes()).await;
+            for chunk in body_chunks {
+                if sock.write_all(&chunk).await.is_err() {
+                    break;
+                }
+            }
+            let _ = sock.shutdown().await;
+        });
+        (addr, handle)
+    }
+
+    #[tokio::test]
+    async fn l1_a_json_below_cap_and_l1_b_json_above_cap() {
+        // L1-A: JSON response below cap succeeds unchanged
+        let (addr, srv) = spawn_http_raw_server("200 OK", vec![b"{\"ok\":true}".to_vec()]).await;
+        let url1 = reqwest::Url::parse(&format!("http://127.0.0.1:{}/v1/chat", addr.port())).unwrap();
+        let res = execute_json_request_inner(
+            url1,
+            reqwest::Method::POST,
+            HeaderMap::new(),
+            Some("{}".to_string()),
+            Duration::from_secs(5),
+            None,
+            None,
+        )
+        .await
+        .expect("below-cap JSON should succeed");
+        let _ = srv.await;
+        assert_eq!(res.status, 200);
+        assert_eq!(res.body, "{\"ok\":true}");
+
+        // L1-B: JSON response above MAX_API_HTTP_RESPONSE_BYTES is rejected before accumulating entire body
+        let over_cap = vec![b'a'; MAX_API_HTTP_RESPONSE_BYTES + 4096];
+        let (addr2, srv2) = spawn_http_raw_server("200 OK", vec![over_cap]).await;
+        let url2 = reqwest::Url::parse(&format!("http://127.0.0.1:{}/v1/chat", addr2.port())).unwrap();
+        let err = execute_json_request_inner(
+            url2,
+            reqwest::Method::POST,
+            HeaderMap::new(),
+            Some("{}".to_string()),
+            Duration::from_secs(5),
+            None,
+            None,
+        )
+        .await
+        .expect_err("oversized JSON response must fail");
+        let _ = srv2.await;
+        assert!(
+            err.contains("response exceeded maximum allowed size"),
+            "unexpected L1-B error: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn l1_c_brave_below_cap_and_l1_d_brave_oversized_aborts() {
+        // L1-C: Brave response below cap
+        let (addr, srv) = spawn_http_raw_server("200 OK", vec![b"{\"web\":{\"results\":[]}}".to_vec()]).await;
+        let ok = brave_web_search_inner(
+            &format!("http://127.0.0.1:{}/res/v1/web/search", addr.port()),
+            "sk-test-brave-123456",
+            "rust",
+            5,
+            None,
+            MAX_API_HTTP_RESPONSE_BYTES,
+        )
+        .await
+        .expect("below-cap Brave response should succeed");
+        let _ = srv.await;
+        assert_eq!(ok.status, 200);
+        assert_eq!(ok.body, "{\"web\":{\"results\":[]}}");
+
+        // L1-D: Oversized Brave response rejected cleanly without leaking key
+        let oversized = vec![b'x'; MAX_API_HTTP_RESPONSE_BYTES + 1024];
+        let (addr2, srv2) = spawn_http_raw_server("200 OK", vec![oversized]).await;
+        let err = brave_web_search_inner(
+            &format!("http://127.0.0.1:{}/res/v1/web/search", addr2.port()),
+            "sk-test-brave-123456",
+            "rust",
+            5,
+            None,
+            MAX_API_HTTP_RESPONSE_BYTES,
+        )
+        .await
+        .expect_err("oversized Brave response must fail");
+        let _ = srv2.await;
+        assert!(err.contains("response exceeded maximum allowed size"));
+        assert!(!err.contains("sk-test-brave-123456"));
+    }
+
+    #[tokio::test]
+    async fn l1_e_f_g_http_error_cap_sanitization_and_utf8_boundary() {
+        // L1-E: HTTP >= 400 error body below cap keeps sanitized diagnostic
+        let (addr, srv) = spawn_http_raw_server(
+            "429 Too Many Requests",
+            vec![b"rate limit for Bearer sk-secret999999".to_vec()],
+        )
+        .await;
+        let url1 = reqwest::Url::parse(&format!("http://127.0.0.1:{}/v1/chat", addr.port())).unwrap();
+        let res = execute_json_request_inner(
+            url1,
+            reqwest::Method::POST,
+            HeaderMap::new(),
+            Some("{}".to_string()),
+            Duration::from_secs(5),
+            None,
+            None,
+        )
+        .await
+        .expect("HTTP 429 returns HttpJsonResponse");
+        let _ = srv.await;
+        assert_eq!(res.status, 429);
+        assert!(res.body.contains("rate limit for Bearer [REDACTED]"));
+        assert!(!res.body.contains("sk-secret999999"));
+
+        // L1-F & L1-G: HTTP >= 400 error body over MAX_HTTP_ERROR_BODY_BYTES with multi-byte UTF-8 ("ệ", 3 bytes)
+        // crossing the cap boundary is truncated cleanly without U+FFFD replacement corruption.
+        let mut payload = vec![b'a'; MAX_HTTP_ERROR_BODY_BYTES - 1];
+        payload.extend_from_slice("ệ".as_bytes()); // 3 bytes: 1 byte fits inside cap, 2 bytes cross cap
+        payload.extend_from_slice(&vec![b'z'; 4096]);
+        let (addr2, srv2) = spawn_http_raw_server("502 Bad Gateway", vec![payload]).await;
+        let url2 = reqwest::Url::parse(&format!("http://127.0.0.1:{}/v1/chat", addr2.port())).unwrap();
+        let res2 = execute_json_request_inner(
+            url2,
+            reqwest::Method::POST,
+            HeaderMap::new(),
+            Some("{}".to_string()),
+            Duration::from_secs(5),
+            None,
+            None,
+        )
+        .await
+        .expect("HTTP 502 returns bounded HttpJsonResponse");
+        let _ = srv2.await;
+        assert_eq!(res2.status, 502);
+        assert!(res2.body.ends_with(" [truncated]"));
+        assert!(res2.body.len() <= MAX_HTTP_ERROR_BODY_BYTES + 32);
+        assert!(
+            !res2.body.contains('\u{FFFD}'),
+            "truncation at UTF-8 boundary must not emit replacement char"
+        );
+    }
+
+    #[test]
+    fn l2_sanitize_error_text_token_boundary_table() {
+        let cases: &[(&str, &[&str], &str)] = &[
+            ("sk-12345678", &[], "[REDACTED]"),
+            ("(sk-12345678)", &[], "([REDACTED])"),
+            ("Bearer sk-abcdefghi", &[], "Bearer [REDACTED]"),
+            ("key=sk-test_12345678", &[], "key=[REDACTED]"),
+            (
+                "sk-start0000 and mid:sk-middle111 and end sk-finish99",
+                &[],
+                "[REDACTED] and mid:[REDACTED] and end [REDACTED]",
+            ),
+            ("disk-quota-exceeded", &[], "disk-quota-exceeded"),
+            ("task-12345678", &[], "task-12345678"),
+            ("risk-score", &[], "risk-score"),
+            ("sk-1234", &[], "sk-1234"),
+            ("sk-1234 short", &[], "sk-1234 short"),
+            (
+                "X-Subscription-Token: my-secret-token-value failed",
+                &["my-secret-token-value"],
+                "X-Subscription-Token: [REDACTED] failed",
+            ),
+        ];
+
+        for (input, secrets, expected) in cases {
+            assert_eq!(
+                sanitize_error_text(input, secrets),
+                *expected,
+                "failed for input: {input}"
+            );
         }
     }
 }
