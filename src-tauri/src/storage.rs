@@ -498,22 +498,32 @@ pub fn verify_profile_endpoint_binding_from_json(
     Ok(())
 }
 
-pub fn verify_profile_endpoint_binding(
-    app: &AppHandle,
+pub fn verify_profile_endpoint_binding_in_dir(
+    dir: &Path,
     profile_id: Option<&str>,
     secret_ref: &str,
     target_url: &reqwest::Url,
 ) -> Result<(), String> {
-    let path = app_data_path(app)?.join("settings.json");
+    let path = dir.join("settings.json");
     if !path.is_file() {
         return Err(
             "Refused to send credentials: settings.json is missing, so endpoint binding cannot be verified."
                 .to_string(),
         );
     }
-    let content = fs::read_to_string(&path)
+    let content = read_to_string_with_retry(&path)
         .map_err(|_| "Could not read settings.json to verify endpoint binding.".to_string())?;
     verify_profile_endpoint_binding_from_json(&content, profile_id, secret_ref, target_url)
+}
+
+pub fn verify_profile_endpoint_binding(
+    app: &AppHandle,
+    profile_id: Option<&str>,
+    secret_ref: &str,
+    target_url: &reqwest::Url,
+) -> Result<(), String> {
+    let dir = app_data_path(app)?;
+    verify_profile_endpoint_binding_in_dir(&dir, profile_id, secret_ref, target_url)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1368,6 +1378,113 @@ mod tests {
         assert!(save_usage_ledger_inner(&dir, malformed_schema).is_err());
         save_usage_ledger_inner(&dir, valid_ledger).unwrap();
         assert_eq!(load_usage_ledger_inner(&dir).unwrap().status, "ok");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn m3b_a_transient_settings_lock_retries_and_verifies_binding() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::sync::Arc;
+
+        let dir = std::env::temp_dir().join(format!(
+            "central_hub_m3b_tr_{}_{}",
+            std::process::id(),
+            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let settings_path = dir.join("settings.json");
+        let payload = r#"{"profiles":[{"id":"p1","kind":"openai-compatible","baseUrl":"https://api.openai.com/v1","secretRef":"profile:p1"}]}"#;
+        fs::write(&settings_path, payload).unwrap();
+
+        let target = reqwest::Url::parse("https://api.openai.com/v1/chat/completions").unwrap();
+        let lock_path = settings_path.clone();
+        let ready = Arc::new(std::sync::Barrier::new(2));
+        let ready_clone = Arc::clone(&ready);
+        let locker = thread::spawn(move || {
+            let _locked = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .open(&lock_path)
+                .unwrap();
+            ready_clone.wait();
+            thread::sleep(Duration::from_millis(45));
+        });
+        ready.wait();
+
+        let res = verify_profile_endpoint_binding_in_dir(&dir, Some("p1"), "profile:p1", &target);
+        locker.join().unwrap();
+        assert!(res.is_ok(), "Expected transient lock retry to succeed, got: {res:?}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn m3b_b_permanent_settings_read_failure_surfaces_error() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::time::Instant;
+
+        let dir = std::env::temp_dir().join(format!(
+            "central_hub_m3b_perm_{}_{}",
+            std::process::id(),
+            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let target = reqwest::Url::parse("https://api.openai.com/v1/chat/completions").unwrap();
+
+        // Missing file -> fails immediately without infinite retry
+        let missing_err =
+            verify_profile_endpoint_binding_in_dir(&dir, Some("p1"), "profile:p1", &target)
+                .unwrap_err();
+        assert!(missing_err.contains("settings.json is missing"), "{missing_err}");
+
+        let settings_path = dir.join("settings.json");
+        let payload = r#"{"profiles":[{"id":"p1","kind":"openai-compatible","baseUrl":"https://api.openai.com/v1","secretRef":"profile:p1"}]}"#;
+        fs::write(&settings_path, payload).unwrap();
+
+        let sustained = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&settings_path)
+            .unwrap();
+
+        let started = Instant::now();
+        let err =
+            verify_profile_endpoint_binding_in_dir(&dir, Some("p1"), "profile:p1", &target)
+                .unwrap_err();
+        assert!(
+            err.contains("Could not read settings.json to verify endpoint binding."),
+            "{err}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+
+        drop(sustained);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn m3b_c_valid_settings_binding_behavior_unchanged() {
+        let dir = std::env::temp_dir().join(format!(
+            "central_hub_m3b_ok_{}_{}",
+            std::process::id(),
+            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let payload = r#"{"profiles":[{"id":"p1","kind":"openai-compatible","baseUrl":"https://api.openai.com/v1","secretRef":"profile:p1"}]}"#;
+        fs::write(dir.join("settings.json"), payload).unwrap();
+
+        let valid = reqwest::Url::parse("https://api.openai.com/v1/responses").unwrap();
+        assert!(verify_profile_endpoint_binding_in_dir(&dir, Some("p1"), "profile:p1", &valid).is_ok());
+
+        let wrong_origin = reqwest::Url::parse("https://evil.example/v1/responses").unwrap();
+        assert!(
+            verify_profile_endpoint_binding_in_dir(&dir, Some("p1"), "profile:p1", &wrong_origin)
+                .is_err()
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
