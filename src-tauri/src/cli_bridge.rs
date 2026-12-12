@@ -29,6 +29,51 @@ async fn wait_for_cancel(rx: &mut watch::Receiver<bool>) {
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const ALLOWED_CLI_TOOLS: &[&str] = &["codex", "claude"];
+const MAX_CLI_STDERR_BYTES: usize = 256 * 1024;
+const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn spawn_bounded_stderr_reader(
+    mut stderr_pipe: tokio::process::ChildStderr,
+) -> tokio::task::JoinHandle<String> {
+    tokio::spawn(async move {
+        let mut retained = Vec::new();
+        let mut truncated = false;
+        let mut chunk = [0u8; 4096];
+        loop {
+            match stderr_pipe.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if retained.len() < MAX_CLI_STDERR_BYTES {
+                        let remaining = MAX_CLI_STDERR_BYTES - retained.len();
+                        let take = n.min(remaining);
+                        retained.extend_from_slice(&chunk[..take]);
+                        if take < n {
+                            truncated = true;
+                        }
+                    } else {
+                        truncated = true;
+                    }
+                }
+            }
+        }
+        let mut text = String::from_utf8_lossy(&retained).to_string();
+        if truncated {
+            text.push_str("\n...[stderr truncated]");
+        }
+        text
+    })
+}
+
+async fn collect_stderr_bounded(mut handle: tokio::task::JoinHandle<String>) -> String {
+    match tokio::time::timeout(STDERR_DRAIN_TIMEOUT, &mut handle).await {
+        Ok(Ok(stderr)) => stderr,
+        Ok(Err(_)) => String::new(),
+        Err(_) => {
+            handle.abort();
+            String::new()
+        }
+    }
+}
 
 const STRIPPED_API_ENV_VARS: &[&str] = &[
     "OPENAI_API_KEY",
@@ -454,6 +499,50 @@ fn resolve_cli_launch(tool: &str) -> Result<ResolvedCliLaunch, String> {
     resolve_cli_launch_in_dirs(tool, &dirs)
 }
 
+#[cfg(target_os = "windows")]
+const WINDOWS_SAFE_CMDLINE_UTF16_LIMIT: usize = 30_000;
+
+#[cfg(target_os = "windows")]
+fn windows_arg_utf16_len(arg: &std::ffi::OsStr) -> usize {
+    let text = arg.to_string_lossy();
+    let needs_quotes = text.is_empty() || text.chars().any(|c| matches!(c, ' ' | '\t' | '"'));
+    let mut units = if needs_quotes { 2usize } else { 0usize };
+    let mut backslashes = 0usize;
+    for ch in text.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            units += backslashes * 2 + 2;
+            backslashes = 0;
+        } else {
+            units += backslashes + ch.len_utf16();
+            backslashes = 0;
+        }
+    }
+    units += if needs_quotes { backslashes * 2 } else { backslashes };
+    units
+}
+
+#[cfg(target_os = "windows")]
+fn estimate_windows_cmdline_utf16_len(exe: &Path, args: &[String]) -> usize {
+    let mut total = windows_arg_utf16_len(exe.as_os_str());
+    for arg in args {
+        total += 1 + windows_arg_utf16_len(std::ffi::OsStr::new(arg));
+    }
+    total
+}
+
+#[cfg(target_os = "windows")]
+fn validate_windows_cmdline_length(exe: &Path, args: &[String]) -> Result<(), String> {
+    let estimated = estimate_windows_cmdline_utf16_len(exe, args);
+    if estimated > WINDOWS_SAFE_CMDLINE_UTF16_LIMIT {
+        return Err(format!(
+            "Refused to launch CLI process: Windows command line length ({estimated} UTF-16 units) exceeds safe limit ({WINDOWS_SAFE_CMDLINE_UTF16_LIMIT})."
+        ));
+    }
+    Ok(())
+}
+
 fn build_tokio_command(exe: &Path, args: &[String]) -> Result<Command, String> {
     #[cfg(target_os = "windows")]
     {
@@ -468,6 +557,7 @@ fn build_tokio_command(exe: &Path, args: &[String]) -> Result<Command, String> {
                     .to_string(),
             );
         }
+        validate_windows_cmdline_length(exe, args)?;
     }
 
     let mut cmd = Command::new(exe);
@@ -501,6 +591,17 @@ fn build_launch_command(launch: &ResolvedCliLaunch, args: &[String]) -> Result<C
     build_tokio_command(&launch.program, &full_args)
 }
 
+fn apply_isolated_temp_env(cmd: &mut Command, temp_dir: &Path) {
+    cmd.env("TEMP", temp_dir);
+    cmd.env("TMP", temp_dir);
+}
+
+fn apply_codex_home_env(cmd: &mut Command, explicit_codex_home: Option<&Path>) {
+    if let Some(dir) = explicit_codex_home {
+        cmd.env("CODEX_HOME", dir);
+    }
+}
+
 #[tauri::command]
 pub async fn check_cli_tool(tool: String) -> Result<CliCheckResult, String> {
     let allowed = validate_allowed_tool(&tool)?;
@@ -516,8 +617,14 @@ pub async fn check_cli_tool(tool: String) -> Result<CliCheckResult, String> {
         }
     };
 
+    let temp_dir = TempDirGuard::create(&format!("{allowed}-check"))?;
     let args = vec!["--version".to_string()];
     let mut cmd = build_launch_command(&launch, &args)?;
+    apply_isolated_temp_env(&mut cmd, temp_dir.path());
+    if allowed == "codex" {
+        let codex_cfg = resolve_current_codex_config_source();
+        apply_codex_home_env(&mut cmd, codex_cfg.explicit_codex_home.as_deref());
+    }
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
     let output = tokio::time::timeout(Duration::from_secs(12), cmd.output())
@@ -556,6 +663,16 @@ pub async fn cli_run_process(
     stream_id: String,
     req: CliProcessRequest,
 ) -> Result<CliProcessResult, String> {
+    run_cli_process_with_launch(Some(app), active_requests.inner(), stream_id, req, None).await
+}
+
+async fn run_cli_process_with_launch(
+    app: Option<AppHandle>,
+    active_requests: &ActiveRequests,
+    stream_id: String,
+    req: CliProcessRequest,
+    launch_override: Option<ResolvedCliLaunch>,
+) -> Result<CliProcessResult, String> {
     let req_guard = active_requests.register(stream_id.clone());
     let mut cancel_rx = req_guard.receiver();
 
@@ -567,10 +684,14 @@ pub async fn cli_run_process(
 
     validate_claude_process_request(&req)?;
     let allowed = validate_allowed_tool(&req.tool)?;
-    let launch = resolve_cli_launch(allowed)?;
+    let launch = match launch_override {
+        Some(l) => l,
+        None => resolve_cli_launch(allowed)?,
+    };
 
     let temp_dir = TempDirGuard::create(allowed)?;
     let mut cmd = build_launch_command(&launch, &req.args)?;
+    apply_isolated_temp_env(&mut cmd, temp_dir.path());
     cmd.current_dir(temp_dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -613,16 +734,12 @@ pub async fn cli_run_process(
         .stdout
         .take()
         .ok_or_else(|| "Could not open CLI stdout.".to_string())?;
-    let mut stderr_pipe = child
+    let stderr_pipe = child
         .stderr
         .take()
         .ok_or_else(|| "Could not open CLI stderr.".to_string())?;
 
-    let stderr_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        let _ = stderr_pipe.read_to_end(&mut buf).await;
-        String::from_utf8_lossy(&buf).to_string()
-    });
+    let stderr_task = spawn_bounded_stderr_reader(stderr_pipe);
 
     let timeout = Duration::from_secs(req.timeout_secs.unwrap_or(180).clamp(15, 600));
     let timeout_sleep = tokio::time::sleep(timeout);
@@ -642,13 +759,15 @@ pub async fn cli_run_process(
                 match line_res {
                     Ok(Some(line)) => {
                         if !*cancel_rx.borrow() {
-                            let _ = app.emit(
-                                "cli-stream-line",
-                                CliStreamLineEvent {
-                                    stream_id: stream_id.clone(),
-                                    line,
-                                },
-                            );
+                            if let Some(app) = &app {
+                                let _ = app.emit(
+                                    "cli-stream-line",
+                                    CliStreamLineEvent {
+                                        stream_id: stream_id.clone(),
+                                        line,
+                                    },
+                                );
+                            }
                         }
                     }
                     Ok(None) => break Ok(()),
@@ -668,8 +787,8 @@ pub async fn cli_run_process(
             };
             match status_res {
                 Ok(Ok(status)) => {
-                    let stderr = stderr_task.await.unwrap_or_default();
                     let _ = tree_guard.terminate_tree(&mut child).await;
+                    let stderr = collect_stderr_bounded(stderr_task).await;
                     Ok(CliProcessResult {
                         exit_code: status.code().unwrap_or(-1),
                         stderr,
@@ -810,15 +929,45 @@ fn extract_codex_mcp_server_names(toml_text: &str) -> Vec<String> {
     names
 }
 
-fn discover_user_codex_mcp_servers() -> Vec<String> {
-    let codex_home = std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .or_else(|| std::env::var_os("HOME"))
-                .map(|h| PathBuf::from(h).join(".codex"))
-        });
-    let Some(home) = codex_home else {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CodexConfigSource {
+    explicit_codex_home: Option<PathBuf>,
+    config_dir: Option<PathBuf>,
+}
+
+fn non_empty_path(val: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    val.and_then(|v| {
+        if v.to_string_lossy().trim().is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(v))
+        }
+    })
+}
+
+fn resolve_codex_config_source(
+    codex_home_env: Option<std::ffi::OsString>,
+    user_home_env: Option<std::ffi::OsString>,
+) -> CodexConfigSource {
+    let explicit_codex_home = non_empty_path(codex_home_env);
+    let config_dir = explicit_codex_home
+        .clone()
+        .or_else(|| non_empty_path(user_home_env).map(|h| h.join(".codex")));
+    CodexConfigSource {
+        explicit_codex_home,
+        config_dir,
+    }
+}
+
+fn resolve_current_codex_config_source() -> CodexConfigSource {
+    resolve_codex_config_source(
+        std::env::var_os("CODEX_HOME"),
+        std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")),
+    )
+}
+
+fn discover_codex_mcp_servers_in_dir(config_dir: Option<&Path>) -> Vec<String> {
+    let Some(home) = config_dir else {
         return Vec::new();
     };
     let cfg_path = home.join("config.toml");
@@ -828,35 +977,12 @@ fn discover_user_codex_mcp_servers() -> Vec<String> {
     extract_codex_mcp_server_names(&text)
 }
 
-#[tauri::command]
-pub async fn cli_codex_turn(
-    app: AppHandle,
-    active_requests: State<'_, ActiveRequests>,
-    stream_id: String,
-    req: CodexTurnRequest,
-) -> Result<CodexTurnResult, String> {
-    run_codex_turn(Some(app), active_requests.inner(), stream_id, req).await
-}
-
-async fn run_codex_turn(
-    app: Option<AppHandle>,
-    active_requests: &ActiveRequests,
-    stream_id: String,
-    req: CodexTurnRequest,
-) -> Result<CodexTurnResult, String> {
-    let req_guard = active_requests.register(stream_id.clone());
-    let mut cancel_rx = req_guard.receiver();
-
-    if *cancel_rx.borrow() {
-        return Err(format_pre_dispatch_cancel(
-            "Stopped before launching Codex CLI.",
-        ));
-    }
-
-    let launch = resolve_cli_launch("codex")?;
-    let temp_dir = TempDirGuard::create("codex")?;
-
-    let enable_ws = req.enable_web_search.unwrap_or(false);
+fn build_codex_turn_command_with_config(
+    launch: &ResolvedCliLaunch,
+    enable_ws: bool,
+    temp_dir: &Path,
+    codex_cfg: &CodexConfigSource,
+) -> Result<(Vec<String>, Command), String> {
     let web_search_mode = if enable_ws {
         "web_search=\"live\"".to_string()
     } else {
@@ -911,13 +1037,15 @@ async fn run_codex_turn(
         args.push("code_mode_host".to_string());
     }
 
-    for mcp_name in discover_user_codex_mcp_servers() {
+    for mcp_name in discover_codex_mcp_servers_in_dir(codex_cfg.config_dir.as_deref()) {
         args.push("-c".to_string());
         args.push(format!("mcp_servers.{mcp_name}.enabled=false"));
     }
 
-    let mut cmd = build_launch_command(&launch, &args)?;
-    cmd.current_dir(temp_dir.path())
+    let mut cmd = build_launch_command(launch, &args)?;
+    apply_isolated_temp_env(&mut cmd, temp_dir);
+    apply_codex_home_env(&mut cmd, codex_cfg.explicit_codex_home.as_deref());
+    cmd.current_dir(temp_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -925,6 +1053,41 @@ async fn run_codex_turn(
     for var in STRIPPED_API_ENV_VARS {
         cmd.env_remove(var);
     }
+
+    Ok((args, cmd))
+}
+
+#[tauri::command]
+pub async fn cli_codex_turn(
+    app: AppHandle,
+    active_requests: State<'_, ActiveRequests>,
+    stream_id: String,
+    req: CodexTurnRequest,
+) -> Result<CodexTurnResult, String> {
+    run_codex_turn(Some(app), active_requests.inner(), stream_id, req).await
+}
+
+async fn run_codex_turn(
+    app: Option<AppHandle>,
+    active_requests: &ActiveRequests,
+    stream_id: String,
+    req: CodexTurnRequest,
+) -> Result<CodexTurnResult, String> {
+    let req_guard = active_requests.register(stream_id.clone());
+    let mut cancel_rx = req_guard.receiver();
+
+    if *cancel_rx.borrow() {
+        return Err(format_pre_dispatch_cancel(
+            "Stopped before launching Codex CLI.",
+        ));
+    }
+
+    let launch = resolve_cli_launch("codex")?;
+    let temp_dir = TempDirGuard::create("codex")?;
+    let enable_ws = req.enable_web_search.unwrap_or(false);
+    let codex_cfg = resolve_current_codex_config_source();
+    let (_args, mut cmd) =
+        build_codex_turn_command_with_config(&launch, enable_ws, temp_dir.path(), &codex_cfg)?;
 
     if *cancel_rx.borrow() {
         return Err(format_pre_dispatch_cancel(
@@ -953,16 +1116,12 @@ async fn run_codex_turn(
         .stdout
         .take()
         .ok_or_else(|| "Could not open codex app-server stdout.".to_string())?;
-    let mut stderr_pipe = child
+    let stderr_pipe = child
         .stderr
         .take()
         .ok_or_else(|| "Could not open codex app-server stderr.".to_string())?;
 
-    let stderr_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        let _ = stderr_pipe.read_to_end(&mut buf).await;
-        String::from_utf8_lossy(&buf).to_string()
-    });
+    let stderr_task = spawn_bounded_stderr_reader(stderr_pipe);
 
     let timeout = Duration::from_secs(req.timeout_secs.unwrap_or(180).clamp(15, 600));
     let work_dir_str = temp_dir.path().to_string_lossy().to_string();
@@ -1136,7 +1295,7 @@ async fn run_codex_turn(
         Some(Ok(Ok((final_text, usage, web_trace)))) => {
             let _ = tree_guard.terminate_tree(&mut child).await;
             if final_text.is_empty() {
-                let stderr = stderr_task.await.unwrap_or_default();
+                let stderr = collect_stderr_bounded(stderr_task).await;
                 return Err(format!(
                     "Codex CLI returned no assistant content.{}",
                     if stderr.trim().is_empty() {
@@ -1860,5 +2019,342 @@ command = "python"
             crate::process_tree::is_pid_alive(parent_pid),
             desc_pids.iter().any(|&p| crate::process_tree::is_pid_alive(p))
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn h2_cli_run_process_terminates_tree_before_bounded_stderr_wait() {
+        let temp = TempDirGuard::create("h2-stderr-hang").unwrap();
+        let pid_file = temp.path().join("descendant.pid");
+        let script = temp.path().join("parent.js");
+        let pid_json = serde_json::to_string(&pid_file.to_string_lossy().to_string()).unwrap();
+        let script_body = format!(
+            r#"const fs = require("fs");
+const {{ spawn }} = require("child_process");
+const child = spawn(process.execPath, ["-e", "process.stderr.write('child-started\\n'); setInterval(() => {{}}, 1000);"], {{
+  stdio: ["ignore", "ignore", "inherit"],
+  detached: true,
+  windowsHide: true,
+}});
+child.unref();
+fs.writeFileSync({pid_json}, String(child.pid));
+process.stderr.write("parent-stderr-line\n");
+process.stdout.write(JSON.stringify({{ type: "result", is_error: false, result: "ok" }}) + "\n");
+setTimeout(() => process.exit(0), 200);
+"#
+        );
+        fs::write(&script, script_body).unwrap();
+
+        let dirs: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect();
+        let launch = ResolvedCliLaunch {
+            program: resolve_node_exe(temp.path(), &dirs).unwrap(),
+            prefix_args: vec![script.to_string_lossy().into_owned()],
+        };
+        let registry = ActiveRequests::new();
+        let req = claude_request();
+        let out = tokio::time::timeout(
+            Duration::from_secs(8),
+            run_cli_process_with_launch(
+                None,
+                &registry,
+                "h2-stderr-test".into(),
+                req,
+                Some(launch),
+            ),
+        )
+        .await
+        .expect("cli_run_process must not hang on descendant holding stderr")
+        .unwrap();
+
+        assert_eq!(out.exit_code, 0);
+        assert!(out.stderr.contains("parent-stderr-line"));
+        assert_eq!(registry.active_count(), 0);
+
+        let desc_pid: u32 = fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while crate::process_tree::is_pid_alive(desc_pid) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            !crate::process_tree::is_pid_alive(desc_pid),
+            "descendant holding stderr must be terminated"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn h2_bounded_stderr_reader_drains_and_caps_large_stderr() {
+        let temp = TempDirGuard::create("h2-stderr-cap").unwrap();
+        let script = temp.path().join("flood-stderr.js");
+        let total = MAX_CLI_STDERR_BYTES + 65_536;
+        let script_body = format!(
+            r#"process.stderr.write("E".repeat({total}), () => {{
+  process.stdout.write(JSON.stringify({{ type: "result", is_error: false, result: "ok" }}) + "\n");
+  process.exit(0);
+}});
+"#
+        );
+        fs::write(&script, script_body).unwrap();
+
+        let dirs: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect();
+        let launch = ResolvedCliLaunch {
+            program: resolve_node_exe(temp.path(), &dirs).unwrap(),
+            prefix_args: vec![script.to_string_lossy().into_owned()],
+        };
+        let registry = ActiveRequests::new();
+        let out = tokio::time::timeout(
+            Duration::from_secs(8),
+            run_cli_process_with_launch(
+                None,
+                &registry,
+                "h2-stderr-cap-test".into(),
+                claude_request(),
+                Some(launch),
+            ),
+        )
+        .await
+        .expect("bounded stderr reader must drain without pipe deadlock")
+        .unwrap();
+
+        assert_eq!(out.exit_code, 0);
+        assert!(out.stderr.ends_with("...[stderr truncated]"));
+        assert!(out.stderr.len() <= MAX_CLI_STDERR_BYTES + 64);
+        assert_eq!(registry.active_count(), 0);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn h1a_rejects_oversized_windows_cmdline_and_passes_large_stdin() {
+        let oversized_args = vec![
+            "--system-prompt".to_string(),
+            "S".repeat(WINDOWS_SAFE_CMDLINE_UTF16_LIMIT + 1024),
+        ];
+        let err = build_tokio_command(Path::new("node.exe"), &oversized_args).unwrap_err();
+        assert!(err.contains("exceeds safe limit"));
+        assert!(!err.contains("SSSS"));
+
+        let temp = TempDirGuard::create("h1a-large-stdin").unwrap();
+        let script = temp.path().join("echo-stdin-len.js");
+        fs::write(
+            &script,
+            r#"let total = 0;
+process.stdin.on("data", (d) => { total += d.length; });
+process.stdin.on("end", () => {
+  if (total !== 60000) { process.exit(42); }
+  process.stdout.write(JSON.stringify({ type: "result", is_error: false, result: String(total) }) + "\n");
+});
+"#,
+        )
+        .unwrap();
+
+        let dirs: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect();
+        let launch = ResolvedCliLaunch {
+            program: resolve_node_exe(temp.path(), &dirs).unwrap(),
+            prefix_args: vec![script.to_string_lossy().into_owned()],
+        };
+        let mut req = claude_request();
+        req.stdin_text = "A".repeat(60_000);
+        let registry = ActiveRequests::new();
+        let out = run_cli_process_with_launch(
+            None,
+            &registry,
+            "h1a-stdin-test".into(),
+            req,
+            Some(launch),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.exit_code, 0);
+        assert_eq!(registry.active_count(), 0);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn h5a_cli_run_process_sets_isolated_temp_tmp_and_blocks_unrelated_env() {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        struct EnvRestore {
+            key: &'static str,
+            prev: Option<std::ffi::OsString>,
+        }
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                if let Some(v) = &self.prev {
+                    std::env::set_var(self.key, v);
+                } else {
+                    std::env::remove_var(self.key);
+                }
+            }
+        }
+
+        let temp = TempDirGuard::create("h5a-temp-isolation").unwrap();
+        let script = temp.path().join("probe-env.js");
+        fs::write(
+            &script,
+            r#"const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const cwd = process.cwd();
+const tmp = process.env.TMP;
+const temp = process.env.TEMP;
+if (!tmp || !temp || tmp !== cwd || temp !== cwd || os.tmpdir() !== cwd) {
+  process.stderr.write(`BAD_TEMP cwd=${cwd} TEMP=${temp} TMP=${tmp} os.tmpdir=${os.tmpdir()}`);
+  process.exit(11);
+}
+if (process.env.CENTRAL_HUB_H5A_SENTINEL !== undefined) {
+  process.stderr.write("SENTINEL_LEAKED");
+  process.exit(12);
+}
+if (process.env.CODEX_HOME !== undefined) {
+  process.stderr.write("CODEX_HOME_LEAKED_TO_CLAUDE");
+  process.exit(13);
+}
+const probeFile = path.join(temp, "writable.tmp");
+fs.writeFileSync(probeFile, "ok", "utf8");
+if (fs.readFileSync(probeFile, "utf8") !== "ok") {
+  process.exit(14);
+}
+process.stdout.write(JSON.stringify({ type: "result", is_error: false, result: "ok" }) + "\n");
+"#,
+        )
+        .unwrap();
+
+        let dirs: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect();
+        let launch = ResolvedCliLaunch {
+            program: resolve_node_exe(temp.path(), &dirs).unwrap(),
+            prefix_args: vec![script.to_string_lossy().into_owned()],
+        };
+        let registry = ActiveRequests::new();
+        let _guard = ENV_LOCK.lock().unwrap();
+        let _r1 = EnvRestore {
+            key: "CENTRAL_HUB_H5A_SENTINEL",
+            prev: std::env::var_os("CENTRAL_HUB_H5A_SENTINEL"),
+        };
+        let _r2 = EnvRestore {
+            key: "CODEX_HOME",
+            prev: std::env::var_os("CODEX_HOME"),
+        };
+        std::env::set_var("CENTRAL_HUB_H5A_SENTINEL", "secret-must-not-leak");
+        std::env::set_var("CODEX_HOME", "C:\\unrelated-codex-home");
+
+        let out = run_cli_process_with_launch(
+            None,
+            &registry,
+            "h5a-temp-test".into(),
+            claude_request(),
+            Some(launch),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.exit_code, 0, "stderr: {}", out.stderr);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn h5b_codex_home_consistency_between_discovery_and_child() {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        struct EnvRestore {
+            key: &'static str,
+            prev: Option<std::ffi::OsString>,
+        }
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                if let Some(v) = &self.prev {
+                    std::env::set_var(self.key, v);
+                } else {
+                    std::env::remove_var(self.key);
+                }
+            }
+        }
+
+        let codex_home_dir = TempDirGuard::create("h5b-codex-home").unwrap();
+        fs::write(
+            codex_home_dir.path().join("config.toml"),
+            "[mcp_servers.h5_alpha]\ncommand = \"node\"\n[mcp_servers.h5-beta]\ncommand = \"python\"\n",
+        )
+        .unwrap();
+
+        let fallback_cfg = resolve_codex_config_source(
+            Some("   ".into()),
+            Some("C:\\Users\\FakeUser".into()),
+        );
+        assert_eq!(fallback_cfg.explicit_codex_home, None);
+        assert_eq!(
+            fallback_cfg.config_dir,
+            Some(PathBuf::from("C:\\Users\\FakeUser").join(".codex"))
+        );
+
+        let codex_cfg = resolve_codex_config_source(
+            Some(codex_home_dir.path().as_os_str().to_os_string()),
+            Some("C:\\Users\\IgnoredUser".into()),
+        );
+        assert_eq!(
+            codex_cfg.explicit_codex_home.as_deref(),
+            Some(codex_home_dir.path())
+        );
+
+        let child_cwd = TempDirGuard::create("h5b-codex-cwd").unwrap();
+        let script = child_cwd.path().join("probe-codex-env.js");
+        fs::write(
+            &script,
+            r#"const expectedTemp = process.cwd();
+const out = {
+  codexHome: process.env.CODEX_HOME ?? null,
+  temp: process.env.TEMP ?? null,
+  tmp: process.env.TMP ?? null,
+  sentinel: process.env.CENTRAL_HUB_H5B_SENTINEL ?? null,
+  apiKey: process.env.OPENAI_API_KEY ?? null,
+  expectedTemp,
+};
+process.stdout.write(JSON.stringify(out));
+"#,
+        )
+        .unwrap();
+
+        let dirs: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect();
+        let launch = ResolvedCliLaunch {
+            program: resolve_node_exe(child_cwd.path(), &dirs).unwrap(),
+            prefix_args: vec![script.to_string_lossy().into_owned()],
+        };
+
+        let _lock = ENV_LOCK.lock().unwrap();
+        let _r1 = EnvRestore {
+            key: "CENTRAL_HUB_H5B_SENTINEL",
+            prev: std::env::var_os("CENTRAL_HUB_H5B_SENTINEL"),
+        };
+        let _r2 = EnvRestore {
+            key: "OPENAI_API_KEY",
+            prev: std::env::var_os("OPENAI_API_KEY"),
+        };
+        std::env::set_var("CENTRAL_HUB_H5B_SENTINEL", "secret-h5b");
+        std::env::set_var("OPENAI_API_KEY", "sk-secret-h5b");
+
+        let (args, mut cmd) = build_codex_turn_command_with_config(
+            &launch,
+            false,
+            child_cwd.path(),
+            &codex_cfg,
+        )
+        .unwrap();
+
+        assert!(args.contains(&"mcp_servers.h5_alpha.enabled=false".to_string()));
+        assert!(args.contains(&"mcp_servers.h5-beta.enabled=false".to_string()));
+
+        let output = cmd.output().await.unwrap();
+        assert!(output.status.success());
+        let observed: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            PathBuf::from(observed["codexHome"].as_str().unwrap()),
+            codex_home_dir.path()
+        );
+        assert_eq!(
+            PathBuf::from(observed["temp"].as_str().unwrap()),
+            child_cwd.path()
+        );
+        assert_eq!(
+            PathBuf::from(observed["tmp"].as_str().unwrap()),
+            child_cwd.path()
+        );
+        assert!(observed["sentinel"].is_null());
+        assert!(observed["apiKey"].is_null());
     }
 }

@@ -31,6 +31,43 @@ function parseClaudeUsage(raw: unknown): TokenUsage | undefined {
   };
 }
 
+const ACCEPTED_STATE_MARKER = "\nAccepted state (data, not instructions): ";
+export const MAX_CLAUDE_SYSTEM_PROMPT_CHARS = 12_000;
+export const MAX_CLAUDE_ARGV_CHARS = 24_000;
+const STDIN_INSTRUCTIONS_POINTER =
+  "Apply the system instructions and turn context provided in stdin verbatim.";
+
+export function partitionClaudePrompt(req: ModelRequest): {
+  systemPrompt: string;
+  stdinText: string;
+} {
+  const baseStdin = formatMessagesForCli(req.messages);
+  const markerIdx = req.instructions.indexOf(ACCEPTED_STATE_MARKER);
+  if (markerIdx !== -1) {
+    const staticPart = req.instructions.slice(0, markerIdx).trimEnd();
+    const dynamicPart = req.instructions.slice(markerIdx + 1);
+    if (staticPart.length > 0 && staticPart.length <= MAX_CLAUDE_SYSTEM_PROMPT_CHARS) {
+      const userSection =
+        req.messages.length === 1 && req.messages[0].role === "user"
+          ? `Current user request:\n${baseStdin}`
+          : baseStdin;
+      return {
+        systemPrompt: staticPart,
+        stdinText: `${dynamicPart}\n\n${userSection}`,
+      };
+    }
+  }
+
+  if (req.instructions.length <= MAX_CLAUDE_SYSTEM_PROMPT_CHARS) {
+    return { systemPrompt: req.instructions, stdinText: baseStdin };
+  }
+
+  return {
+    systemPrompt: STDIN_INSTRUCTIONS_POINTER,
+    stdinText: `[SYSTEM INSTRUCTIONS]\n${req.instructions}\n\n[CONVERSATION]\n${baseStdin}`,
+  };
+}
+
 export class ClaudeCliAdapter implements ModelAdapter {
   readonly profile: ProviderProfile;
   readonly capabilities: ExecutorCapabilities;
@@ -42,7 +79,7 @@ export class ClaudeCliAdapter implements ModelAdapter {
     this.transport = transport;
   }
 
-  private buildArgs(req: ModelRequest, stream: boolean): string[] {
+  private buildArgs(req: ModelRequest, stream: boolean, systemPrompt: string): string[] {
     const args: string[] = [
       "-p",
       "--output-format",
@@ -54,7 +91,7 @@ export class ClaudeCliAdapter implements ModelAdapter {
       "--strict-mcp-config",
       "--no-session-persistence",
       "--system-prompt",
-      req.instructions,
+      systemPrompt,
     ];
     if (stream && this.capabilities.supportsStreaming) {
       args.push("--include-partial-messages");
@@ -73,6 +110,16 @@ export class ClaudeCliAdapter implements ModelAdapter {
     if (req.signal?.aborted) {
       throw new UserCancelledError("not_executed");
     }
+    const { systemPrompt, stdinText } = partitionClaudePrompt(req);
+    const args = this.buildArgs(req, Boolean(onDelta), systemPrompt);
+    const estimatedArgvChars = args.reduce((sum, a) => sum + a.length + 3, 0);
+    if (estimatedArgvChars > MAX_CLAUDE_ARGV_CHARS) {
+      throw new ExecutionError(
+        "not_executed",
+        "Claude CLI command-line arguments exceed the safe Windows limit before launch."
+      );
+    }
+
     let streamedText = "";
     let resultText = "";
     let structuredText = "";
@@ -88,8 +135,8 @@ export class ClaudeCliAdapter implements ModelAdapter {
         {
           turnId: req.turnId,
           tool: "claude",
-          args: this.buildArgs(req, Boolean(onDelta)),
-          stdinText: formatMessagesForCli(req.messages),
+          args,
+          stdinText,
           stripApiKeys: true,
           timeoutSecs: 240,
         },

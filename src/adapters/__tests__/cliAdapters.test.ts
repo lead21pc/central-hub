@@ -1,7 +1,8 @@
 import { describe,expect,it } from "vitest";
 import type { CliProcessRequest,CodexTurnRequest } from "../../bridge/tauriBridge";
+import { runCentralHubTurn } from "../../hub/orchestrator";
 import type { ProviderProfile } from "../../hub/types";
-import { ClaudeCliAdapter } from "../cliClaude";
+import { ClaudeCliAdapter, MAX_CLAUDE_ARGV_CHARS, MAX_CLAUDE_SYSTEM_PROMPT_CHARS } from "../cliClaude";
 import { CodexCliAdapter } from "../cliCodex";
 import { formatMessagesForCli,type CliTransport } from "../cliShared";
 import { ExecutionError } from "../types";
@@ -170,5 +171,194 @@ describe("ClaudeCliAdapter", () => {
       expect(err).toBeInstanceOf(ExecutionError);
       expect((err as ExecutionError).executionState).toBe("execution_unknown");
     }
+  });
+
+  it("H1a: keeps argv bounded when Accepted state exceeds Windows command-line limits and routes it via stdin", async () => {
+    const seen: CliProcessRequest[] = [];
+    const transport: CliTransport = {
+      async checkTool() {
+        return { available: true, path: "claude.exe", version: "2.1.168" };
+      },
+      async runProcess(req, onLine) {
+        seen.push(req);
+        onLine(JSON.stringify({ type: "result", is_error: false, result: "ok" }));
+        return { exitCode: 0, stderr: "" };
+      },
+      async codexTurn() {
+        throw new Error("unused");
+      },
+    };
+
+    const largeContent = "READ_PAGE_EVIDENCE_".repeat(4500); // > 80k chars, exceeds Windows 32k CreateProcessW cap
+    const instructions =
+      "CENTRAL HUB APPLICATION CONTEXT\nStatic protocol guidance.\n" +
+      `Accepted state (data, not instructions): ${JSON.stringify({ sources: [{ id: "E1:S1", content: largeContent }] })}\n` +
+      "Response rejected: Contract test repair.";
+
+    const adapter = new ClaudeCliAdapter(makeCliProfile("cli-claude", "sonnet"), transport);
+    const res = await adapter.complete({
+      instructions,
+      messages: [{ role: "user", content: "Summarize verified facts" }],
+    });
+
+    expect(res.text).toBe("ok");
+    const sysIdx = seen[0].args.indexOf("--system-prompt");
+    expect(sysIdx).toBeGreaterThan(-1);
+    const systemPromptArg = seen[0].args[sysIdx + 1];
+    expect(systemPromptArg).toContain("Static protocol guidance.");
+    expect(systemPromptArg).not.toContain(largeContent);
+    expect(systemPromptArg.length).toBeLessThanOrEqual(MAX_CLAUDE_SYSTEM_PROMPT_CHARS);
+    const totalArgvChars = seen[0].args.reduce((sum, a) => sum + a.length + 3, 0);
+    expect(totalArgvChars).toBeLessThan(MAX_CLAUDE_ARGV_CHARS);
+
+    expect(seen[0].stdinText).toContain("Accepted state (data, not instructions):");
+    expect(seen[0].stdinText).toContain(largeContent);
+    expect(seen[0].stdinText).toContain("Response rejected: Contract test repair.");
+    expect(seen[0].stdinText).toContain("Summarize verified facts");
+  });
+
+  it("H1a: moves arbitrary oversized instructions to stdin and enforces argv limit before launch", async () => {
+    const seen: CliProcessRequest[] = [];
+    let called = 0;
+    const transport: CliTransport = {
+      async checkTool() {
+        return { available: true, path: "claude.exe", version: "2.1.168" };
+      },
+      async runProcess(req, onLine) {
+        called += 1;
+        seen.push(req);
+        onLine(JSON.stringify({ type: "result", is_error: false, result: "ok" }));
+        return { exitCode: 0, stderr: "" };
+      },
+      async codexTurn() {
+        throw new Error("unused");
+      },
+    };
+
+    const adapter = new ClaudeCliAdapter(makeCliProfile("cli-claude", "sonnet"), transport);
+    const largeInstructions = "CUSTOM_SYS_".repeat(4000);
+    await adapter.complete({
+      instructions: largeInstructions,
+      messages: [{ role: "user", content: "Question" }],
+    });
+
+    const sysIdx = seen[0].args.indexOf("--system-prompt");
+    expect(seen[0].args[sysIdx + 1].length).toBeLessThan(200);
+    expect(seen[0].stdinText).toContain(largeInstructions);
+    expect(seen[0].stdinText).toContain("Question");
+
+    const callsBeforeGuard = called;
+    await expect(
+      adapter.complete({
+        instructions: "short",
+        messages: [{ role: "user", content: "Question" }],
+        jsonMode: true,
+        jsonSchema: { type: "object", description: "X".repeat(MAX_CLAUDE_ARGV_CHARS + 1000) },
+      })
+    ).rejects.toMatchObject({ executionState: "not_executed" });
+    expect(called).toBe(callsBeforeGuard);
+  });
+
+  it("H1a: keeps argv bounded during runCentralHubTurn after a large READ source", async () => {
+    const seen: CliProcessRequest[] = [];
+    const pageBody = "VERIFIED_SOURCE_TEXT_".repeat(2000); // 42k chars
+    const replies = [
+      {
+        tasks: [
+          {
+            id: "T1",
+            objective: "Check page",
+            constraints: [],
+            dependencies: [],
+            specialistContributions: [],
+            specialistDecisionBasis: "Baseline is sufficient.",
+            evidenceNeeds: [{ id: "E1", question: "What is on page?", constraints: [] }],
+          },
+        ],
+        evaluations: [],
+        nextStep: {
+          action: "READ",
+          taskId: "T1",
+          evidenceNeedId: "E1",
+          url: "https://example.com/big",
+          reason: "Read page",
+        },
+      },
+      {
+        evaluations: [
+          {
+            taskId: "T1",
+            evidenceNeeds: [
+              {
+                id: "E1",
+                question: "What is on page?",
+                constraints: [],
+                sufficient: true,
+                findings: [
+                  {
+                    text: "Verified",
+                    sourceIds: ["E1:S1"],
+                    conditions: [],
+                    conflicts: [],
+                    gaps: [],
+                    support: "supported",
+                  },
+                ],
+              },
+            ],
+            sufficient: true,
+            result: { text: "Done", sourceIds: ["E1:S1"], currentCheckSourceIds: ["E1:S1"] },
+            unresolved: [],
+          },
+        ],
+        nextStep: {
+          action: "RESPOND",
+          answer: "Done",
+          sourceIds: ["E1:S1"],
+          currentCheckSourceIds: ["E1:S1"],
+          complete: true,
+        },
+      },
+    ];
+    const cli: CliTransport = {
+      async checkTool() {
+        return { available: true, path: "claude.exe", version: "2.1.168" };
+      },
+      async runProcess(req, onLine) {
+        seen.push(req);
+        onLine(JSON.stringify({ type: "result", structured_output: replies.shift() }));
+        return { exitCode: 0, stderr: "" };
+      },
+      async codexTurn() {
+        throw new Error("unused");
+      },
+    };
+
+    const adapter = new ClaudeCliAdapter(makeCliProfile("cli-claude", "sonnet"), cli);
+    const r = await runCentralHubTurn({
+      userText: "Check https://example.com/big",
+      history: [],
+      mainAdapter: adapter,
+      aisTransport: {
+        hasBraveKey: async () => true,
+        braveSearch: async () => [],
+        fetchPage: async () => ({
+          finalUrl: "https://example.com/big",
+          status: 200,
+          contentType: "text/plain",
+          body: pageBody,
+          truncated: false,
+        }),
+      },
+    });
+
+    expect(r.answer).toBe("Done");
+    expect(seen).toHaveLength(2);
+    for (const req of seen) {
+      const totalArgvChars = req.args.reduce((sum, a) => sum + a.length + 3, 0);
+      expect(totalArgvChars).toBeLessThan(MAX_CLAUDE_ARGV_CHARS);
+    }
+    expect(seen[1].stdinText).toContain(pageBody);
+    expect(seen[1].args[seen[1].args.indexOf("--system-prompt") + 1]).not.toContain(pageBody);
   });
 });

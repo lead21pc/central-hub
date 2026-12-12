@@ -32,6 +32,14 @@ export interface RunTurnResult { answer: string; trace: CurrentTurnTrace }
 function technicalRetry(error: unknown): boolean {
   return !isUserCancelledError(error) && /\b(408|429|502|503|504)\b|network|connection reset|fetch failed|timeout|timed out/i.test(error instanceof Error ? error.message : String(error));
 }
+function isDependencyUnsatisfiable(depId: string, allTasks: readonly Task[], seen = new Set<string>()): boolean {
+  if (seen.has(depId)) return false;
+  seen.add(depId);
+  const dep = allTasks.find((t) => t.id === depId);
+  if (!dep || dep.status === "blocked" || dep.status === "cancelled") return true;
+  if (dep.evidenceNeeds.some((e) => e.status === "blocked")) return true;
+  return dep.dependencies.some((d) => isDependencyUnsatisfiable(d, allTasks, seen));
+}
 export async function runCentralHubTurn(input: RunTurnInput): Promise<RunTurnResult> {
   const turnId = input.turnId ?? crypto.randomUUID(), started = Date.now();
   const coverage = new TurnUsageCoverage({ turnId, timestamp: new Date(started).toISOString(), onRecords: input.onUsageRecords });
@@ -148,6 +156,10 @@ export async function runCentralHubTurn(input: RunTurnInput): Promise<RunTurnRes
           const task = updated.find((t) => t.id === step.taskId);
           if (!task?.evidenceNeeds.some((e) => e.id === step.evidenceNeedId)) throw new Error("Contract: missing task/need reference");
           if (task.evidenceNeeds.find((e) => e.id === step.evidenceNeedId)!.status !== "open") throw new Error("Contract: next action must target an open material need; blocked/sufficient needs cannot dispatch. RESPOND partially or choose another open need.");
+          const incompleteDeps = task.dependencies.filter((d) => updated.find((t) => t.id === d)?.status !== "complete");
+          if (incompleteDeps.length && !incompleteDeps.some((d) => isDependencyUnsatisfiable(d, updated))) {
+            throw new Error(`Contract: dependencies are not complete yet (${incompleteDeps.join(", ")}); complete dependencies before dispatching actions for ${task.id}.`);
+          }
         } else if (!updated.some((t) => t.specialistContributions.some((s) => !applied.get(t.id)?.has(s)))) {
           const result = validateResult({ text: step.answer, sourceIds: step.sourceIds, currentCheckSourceIds: step.currentCheckSourceIds }, sources, attempts);
           // A direct answer is itself a semantic result proposal. Do not require a
@@ -169,7 +181,13 @@ export async function runCentralHubTurn(input: RunTurnInput): Promise<RunTurnRes
     const task = tasks.find((t) => t.id === step.taskId)!, need = task.evidenceNeeds.find((e) => e.id === step.evidenceNeedId)!;
     if (need.status !== "open") throw new Error("Contract: action requires open material need");
     if (task.specialistContributions.some((s) => !applied.get(task.id)?.has(s))) throw new Error("Contract: specialist not applied");
-    if (task.dependencies.some((d) => tasks.find((t) => t.id === d)?.status !== "complete")) { block(task, need.id, "Dependencies are not complete."); return; }
+    if (task.dependencies.some((d) => tasks.find((t) => t.id === d)?.status !== "complete")) {
+      if (task.dependencies.some((d) => isDependencyUnsatisfiable(d, tasks))) {
+        block(task, need.id, "Dependencies are not complete.");
+        return;
+      }
+      throw new Error("Contract: dependencies are not complete yet.");
+    }
     budget ??= createAisBudgetScope(input.signal, aisSettings.timeBudgetSecs);
     const transport = input.aisTransport;
     for (let retry = 0; ; retry++) {

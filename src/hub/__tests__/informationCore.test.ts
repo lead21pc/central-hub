@@ -487,4 +487,59 @@ describe("cutover regressions", () => {
       expect(session.messages.map(({id,content,createdAt}) => ({id,content,createdAt}))).toEqual(prior.messages.map(({id,content,createdAt}: {id:string;content:string;createdAt:string}) => ({id,content,createdAt})));
     }
   });
+
+  it("H6: repairs premature dependent dispatch while dependency is open instead of permanently blocking", async () => {
+    const t1 = task([need("E1")]);
+    const t2 = { ...task([need("E2")]), id: "T2", dependencies: ["T1"] };
+    const t = transport();
+    const m = model((req, n) => {
+      if (n === 1) {
+        return { tasks: [t1, t2], evaluations: [], nextStep: { ...search("E2"), taskId: "T2" } };
+      }
+      if (n === 2) {
+        expect(req.instructions).toContain("dependencies are not complete yet");
+        return { tasks: [t1, t2], evaluations: [], nextStep: read("E1") };
+      }
+      if (n === 3) {
+        // Still premature in research phase before marking T1 complete
+        return { evaluations: [], nextStep: { ...search("E2"), taskId: "T2" } };
+      }
+      if (n === 4) {
+        expect(req.instructions).toContain("dependencies are not complete yet");
+        return {
+          evaluations: [evaluation([evNeed("E1")], true, result("T1 done", ["E1:S1"]))],
+          nextStep: { ...read("E2"), taskId: "T2" },
+        };
+      }
+      if (n === 5) {
+        return { evaluations: [], nextStep: { ...read("E2"), taskId: "T2" } };
+      }
+      return {
+        evaluations: [{ ...evaluation([evNeed("E2")], true, result("T2 done", ["E2:S1"])), taskId: "T2" }],
+        nextStep: respond(true, "All done", ["E1:S1", "E2:S1"]),
+      };
+    });
+    const r = await runCentralHubTurn(input(m.adapter, { aisTransport: t }));
+    expect(t.braveSearch).not.toHaveBeenCalled();
+    expect(t.fetchPage).toHaveBeenCalledTimes(2);
+    expect(r.trace.tasks?.map((x) => x.status)).toEqual(["complete", "complete"]);
+    expect(r.trace.tasks?.[1].evidenceNeeds[0].status).toBe("sufficient");
+  });
+
+  it("H6: blocks dependent EvidenceNeed when dependency is blocked or has a blocked need", async () => {
+    const t1 = task([need("E1")]);
+    const t2 = { ...task([need("E2")]), id: "T2", dependencies: ["T1"] };
+    const t = transport({ hasBraveKey: vi.fn(async () => false) });
+    const m = model([
+      { tasks: [t1, t2], evaluations: [], nextStep: search("E1") },
+      { evaluations: [evaluation([], false, result("T1 partial"), ["Search unavailable"])], nextStep: { ...search("E2"), taskId: "T2" } },
+      { evaluations: [], nextStep: { ...search("E2"), taskId: "T2" } },
+      { evaluations: [], nextStep: respond(false, "Blocked by missing Brave key") },
+    ]);
+    const r = await runCentralHubTurn(input(m.adapter, { aisTransport: t }));
+    expect(t.braveSearch).not.toHaveBeenCalled();
+    expect(r.trace.tasks?.[0].evidenceNeeds[0].status).toBe("blocked");
+    expect(r.trace.tasks?.[1].evidenceNeeds[0].status).toBe("blocked");
+    expect(r.trace.blockers).toContain("Dependencies are not complete.");
+  });
 });
