@@ -132,6 +132,48 @@ function readSource(sid: string, sources: InformationSource[], attempts: Informa
   }
   return s;
 }
+export function extractMarkdownCitationUrls(text: string): string[] {
+  const urls: string[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const marker = text.indexOf("](", i);
+    if (marker === -1) break;
+    const start = marker + 2;
+    const scheme = text.slice(start, start + 8).toLowerCase();
+    if (!scheme.startsWith("http://") && !scheme.startsWith("https://")) {
+      i = start;
+      continue;
+    }
+    let depth = 0;
+    let closedAt = -1;
+    let aborted = false;
+    for (let k = start; k < text.length; k++) {
+      const ch = text[k];
+      const code = ch.charCodeAt(0);
+      if (code <= 0x1f || code === 0x7f || ch === "<" || ch === ">" || /\s/.test(ch)) {
+        aborted = true;
+        break;
+      }
+      if (ch === "(") {
+        depth += 1;
+      } else if (ch === ")") {
+        if (depth === 0) {
+          closedAt = k;
+          break;
+        }
+        depth -= 1;
+      }
+    }
+    if (!aborted && closedAt > start) {
+      urls.push(text.slice(start, closedAt));
+      i = closedAt + 1;
+    } else {
+      i = start;
+    }
+  }
+  return urls;
+}
+
 export function validateResult(raw: unknown, sources: InformationSource[], attempts: InformationAttempt[]): TaskResult {
   const o = object(raw);
   keys(o, ["text", "sourceIds", "currentCheckSourceIds"]);
@@ -142,8 +184,8 @@ export function validateResult(raw: unknown, sources: InformationSource[], attem
     readSource(s, sources, attempts);
   });
   const prose = stripCodeBlocksAndSpans(result.text);
-  for (const match of prose.matchAll(/\]\((https?:\/\/[^\s)]+)\)/g)) {
-    if (!result.sourceIds.some((sid) => informationUrl(sources.find((s) => s.id === sid)!.url) === informationUrl(match[1]))) throw new Error("Contract: citation URL missing read reference");
+  for (const url of extractMarkdownCitationUrls(prose)) {
+    if (!result.sourceIds.some((sid) => informationUrl(sources.find((s) => s.id === sid)!.url) === informationUrl(url))) throw new Error("Contract: citation URL missing read reference");
   }
   for (const match of prose.matchAll(/\b[A-Za-z][A-Za-z0-9_-]*:S\d+\b/g)) {
     if (!result.sourceIds.includes(match[0])) throw new Error("Contract: uncited source ID");

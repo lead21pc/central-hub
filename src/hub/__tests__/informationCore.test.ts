@@ -692,3 +692,54 @@ describe("M5 retry semantics", () => {
     }
   });
 });
+
+describe("M2 citation URL parsing", () => {
+  const attempts = [
+    { id: "r1", turnId: "current", evidenceNeedId: "E1", action: "READ" as const, target: "https://example.com/a", executor: "http", state: "succeeded" as const },
+  ];
+  const makeReadSource = (id: string, url: string) => ({
+    id,
+    evidenceNeedId: "E1",
+    index: 1,
+    title: id,
+    url,
+    readLevel: "extracted_page" as const,
+    readAttemptId: "r1",
+  });
+
+  it("M2-A/B/C/D: accepts simple, balanced-parenthesis, encoded-parenthesis, and multiple citations matching read sources", () => {
+    const simpleUrl = "https://example.com/a";
+    const balancedUrl = "https://en.wikipedia.org/wiki/Rust_(programming_language)";
+    const nestedUrl = "https://example.com/a_(b_(c))";
+    const encodedUrl = "https://en.wikipedia.org/wiki/Rust_%28programming_language%29?q=a%28b%29";
+    const sources = [
+      makeReadSource("E1:S1", simpleUrl),
+      makeReadSource("E1:S2", balancedUrl),
+      makeReadSource("E1:S3", nestedUrl),
+      makeReadSource("E1:S4", encodedUrl),
+    ];
+
+    expect(validateResult(result(`[Simple](${simpleUrl})`, ["E1:S1"]), [sources[0]], attempts).sourceIds).toEqual(["E1:S1"]);
+    expect(validateResult(result(`(see [Rust](${balancedUrl}))`, ["E1:S2"]), [sources[1]], attempts).sourceIds).toEqual(["E1:S2"]);
+    expect(validateResult(result(`[Nested](${nestedUrl})`, ["E1:S3"]), [sources[2]], attempts).sourceIds).toEqual(["E1:S3"]);
+    expect(validateResult(result(`[Encoded](${encodedUrl})`, ["E1:S4"]), [sources[3]], attempts).sourceIds).toEqual(["E1:S4"]);
+
+    const multi = validateResult(
+      result(`Ref [1](${simpleUrl}), [2](${balancedUrl}), and [3](${encodedUrl}).`, ["E1:S1", "E1:S2", "E1:S4"]),
+      sources,
+      attempts
+    );
+    expect(multi.sourceIds).toEqual(["E1:S1", "E1:S2", "E1:S4"]);
+  });
+
+  it("M2-E: handles malformed/unbalanced links without crashing and still rejects uncited URLs with parentheses", () => {
+    const balancedUrl = "https://en.wikipedia.org/wiki/Rust_(programming_language)";
+    const source = makeReadSource("E1:S1", balancedUrl);
+    const malformed = "Text [Broken](https://example.com/a_(unclosed) and [Unclosed](https://example.com/a and [Empty]() and [Space](https://example.com/a (b) c) end";
+    expect(validateResult(result(malformed, ["E1:S1"]), [source], attempts).text).toBe(malformed);
+
+    expect(() =>
+      validateResult(result(`Uncited [Other](https://en.wikipedia.org/wiki/Python_(programming_language))`, ["E1:S1"]), [source], attempts)
+    ).toThrow(/citation URL missing read reference/);
+  });
+});

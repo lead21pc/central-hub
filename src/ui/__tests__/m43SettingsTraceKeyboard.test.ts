@@ -7,6 +7,7 @@ import {
   commitSettingsWithStagedSecrets,
   computeCredentialDisplayState,
   loadCredentialStatuses,
+  pruneKeyDraftInputs,
   validateProfileBaseUrl,
   validateSettingsDraft,
 } from "../settingsValidation";
@@ -205,6 +206,170 @@ describe("M4.3 Settings validation & staged credentials", () => {
     expect(setSecretFn).toHaveBeenCalledWith("profile:openai-default", "sk-real-secret");
     expect(okResult.secretErrors.length).toBeGreaterThan(0);
     expect(okResult.secretErrors[0]).toContain("keyring locked");
+  });
+
+  it("M6a: aligns frontend secretRef validation with native Rust rule ^[A-Za-z0-9:._-]{1,128}$", () => {
+    const baseApi = { ...DEFAULT_APP_SETTINGS.profiles[0], id: "api-1", baseUrl: "https://api.openai.com/v1", model: "gpt-4.1-mini" };
+    const makeDraft = (profileSecretRef: string, braveSecretRef = "ais:brave"): AppSettings => ({
+      ...structuredClone(DEFAULT_APP_SETTINGS),
+      activeMainProfileId: "api-1",
+      profiles: [{ ...baseApi, secretRef: profileSecretRef }],
+      ais: { timeBudgetSecs: null, braveSecretRef },
+    });
+
+    for (const validRef of ["openai-default", "profile.openai", "profile:openai", "a_b", "old:credential", "a".repeat(128)]) {
+      const pRes = validateSettingsDraft(makeDraft(validRef));
+      expect(pRes.valid, `profile secretRef '${validRef}' should be accepted`).toBe(true);
+      const bRes = validateSettingsDraft(makeDraft("profile:ok", validRef));
+      expect(bRes.valid, `braveSecretRef '${validRef}' should be accepted`).toBe(true);
+    }
+
+    // Empty profile secretRef remains valid for keyless local endpoints (e.g. Ollama)
+    expect(validateSettingsDraft(makeDraft("")).valid).toBe(true);
+    expect(validateSettingsDraft(makeDraft("   ")).valid).toBe(true);
+    // Required braveSecretRef rejects empty/whitespace
+    expect(validateSettingsDraft(makeDraft("profile:ok", "")).fieldErrors["ais.braveSecretRef"]).toBeTruthy();
+    expect(validateSettingsDraft(makeDraft("profile:ok", "   ")).fieldErrors["ais.braveSecretRef"]).toBeTruthy();
+
+    const invalidRefs = [
+      "profile/openai",
+      "value with space",
+      "khóa_việt",
+      "ref\u0000bad",
+      "ref\nbad",
+      "ref\tbad",
+      "a".repeat(129),
+    ];
+    for (const badRef of invalidRefs) {
+      const pRes = validateSettingsDraft(makeDraft(badRef));
+      expect(pRes.valid, `profile secretRef '${JSON.stringify(badRef)}' must be rejected`).toBe(false);
+      expect(pRes.fieldErrors["profile:api-1:secretRef"]).toBeTruthy();
+
+      const bRes = validateSettingsDraft(makeDraft("profile:ok", badRef));
+      expect(bRes.valid, `braveSecretRef '${JSON.stringify(badRef)}' must be rejected`).toBe(false);
+      expect(bRes.fieldErrors["ais.braveSecretRef"]).toBeTruthy();
+    }
+
+    // Existing valid stored settings keep loading normally
+    expect(normalizeAppSettings(makeDraft("old:credential")).profiles[0].secretRef).toBe("old:credential");
+  });
+
+  it("M6b: retains only failed staged/deferred secret operations for retry without replaying succeeded ones", async () => {
+    const onSave = vi.fn(async () => {});
+    const setAttempts: Array<[string, string]> = [];
+    const delAttempts: string[] = [];
+
+    // 1. All succeed -> no remaining pending operations
+    const clean = await commitSettingsWithStagedSecrets({
+      draft: structuredClone(DEFAULT_APP_SETTINGS),
+      pendingDeletedSecretRefs: ["profile:del_ok"],
+      stagedSecrets: {
+        "profile:a": { action: "set", value: "sk-a" },
+        "ais:brave": { action: "delete" },
+      },
+      onSave,
+      setSecretFn: async () => {},
+      deleteSecretFn: async () => {},
+    });
+    expect(clean.secretErrors).toEqual([]);
+    expect((clean as { remainingStagedSecrets?: unknown }).remainingStagedSecrets).toEqual({});
+    expect((clean as { remainingPendingDeletedSecretRefs?: unknown }).remainingPendingDeletedSecretRefs).toEqual([]);
+
+    // 2. One update fails (A ok, B fail)
+    const oneUpdateFail = await commitSettingsWithStagedSecrets({
+      draft: structuredClone(DEFAULT_APP_SETTINGS),
+      pendingDeletedSecretRefs: [],
+      stagedSecrets: {
+        "profile:a": { action: "set", value: "sk-a" },
+        "profile:b": { action: "set", value: "sk-b" },
+      },
+      onSave,
+      setSecretFn: async (ref) => {
+        if (ref === "profile:b") throw new Error("vault write B denied");
+      },
+      deleteSecretFn: async () => {},
+    });
+    expect(oneUpdateFail.secretErrors).toHaveLength(1);
+    expect((oneUpdateFail as { remainingStagedSecrets?: unknown }).remainingStagedSecrets).toEqual({
+      "profile:b": { action: "set", value: "sk-b" },
+    });
+
+    // 3. One delete fails
+    const oneDeleteFail = await commitSettingsWithStagedSecrets({
+      draft: structuredClone(DEFAULT_APP_SETTINGS),
+      pendingDeletedSecretRefs: ["profile:d_def"],
+      stagedSecrets: { "profile:c": { action: "delete" } },
+      onSave,
+      setSecretFn: async () => {},
+      deleteSecretFn: async (ref) => {
+        if (ref === "profile:d_def") throw new Error("delete denied");
+      },
+    });
+    expect(oneDeleteFail.secretErrors).toHaveLength(1);
+    expect((oneDeleteFail as { remainingStagedSecrets?: unknown }).remainingStagedSecrets).toEqual({});
+    expect((oneDeleteFail as { remainingPendingDeletedSecretRefs?: unknown }).remainingPendingDeletedSecretRefs).toEqual(["profile:d_def"]);
+
+    // 4. Mixed success/failure followed by retry: succeeded items must NOT replay
+    let shouldFail = true;
+    const setSecretFn = vi.fn(async (ref: string, val: string) => {
+      setAttempts.push([ref, val]);
+      if (shouldFail && ref === "profile:b") throw new Error("B transient failure");
+    });
+    const deleteSecretFn = vi.fn(async (ref: string) => {
+      delAttempts.push(ref);
+      if (shouldFail && (ref === "profile:d" || ref === "profile:d_def")) {
+        throw new Error(`${ref} delete transient failure`);
+      }
+    });
+
+    const first = await commitSettingsWithStagedSecrets({
+      draft: structuredClone(DEFAULT_APP_SETTINGS),
+      pendingDeletedSecretRefs: ["profile:c_def", "profile:d_def"],
+      stagedSecrets: {
+        "profile:a": { action: "set", value: "sk-a" },
+        "profile:b": { action: "set", value: "sk-b" },
+        "profile:c": { action: "delete" },
+        "profile:d": { action: "delete" },
+      },
+      onSave,
+      setSecretFn,
+      deleteSecretFn,
+    });
+    expect(first.secretErrors).toHaveLength(3);
+    const remStaged = first.remainingStagedSecrets;
+    const remPendingDel = first.remainingPendingDeletedSecretRefs;
+    expect(remStaged).toEqual({
+      "profile:b": { action: "set", value: "sk-b" },
+      "profile:d": { action: "delete" },
+    });
+    expect(remPendingDel).toEqual(["profile:d_def"]);
+    expect(first.succeededSecretRefs).toEqual(["profile:c_def", "profile:a", "profile:c"]);
+    expect(
+      pruneKeyDraftInputs(
+        { "profile:a": "sk-a", "profile:b": "sk-b", "profile:c": "", "profile:d": "" },
+        remStaged
+      )
+    ).toEqual({ "profile:b": "sk-b" });
+
+    // Retry with only remaining operations -> succeeds without replaying A, C, or c_def
+    setAttempts.length = 0;
+    delAttempts.length = 0;
+    shouldFail = false;
+    const retry = await commitSettingsWithStagedSecrets({
+      draft: structuredClone(DEFAULT_APP_SETTINGS),
+      pendingDeletedSecretRefs: remPendingDel,
+      stagedSecrets: remStaged,
+      onSave,
+      setSecretFn,
+      deleteSecretFn,
+    });
+    expect(retry.secretErrors).toEqual([]);
+    expect(retry.remainingStagedSecrets).toEqual({});
+    expect(retry.remainingPendingDeletedSecretRefs).toEqual([]);
+    expect(retry.succeededSecretRefs).toEqual(["profile:d_def", "profile:b", "profile:d"]);
+    expect(pruneKeyDraftInputs({ "profile:b": "sk-b" }, retry.remainingStagedSecrets)).toEqual({});
+    expect(setAttempts).toEqual([["profile:b", "sk-b"]]);
+    expect(delAttempts).toEqual(["profile:d_def", "profile:d"]);
   });
 });
 

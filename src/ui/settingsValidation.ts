@@ -50,6 +50,43 @@ function looksLikeRawSecret(value: string): boolean {
   return /^sk-[A-Za-z0-9_-]{8,}$/i.test(trimmed) || /^bearer\s+\S+/i.test(trimmed);
 }
 
+export const SECRET_REF_PATTERN = /^[A-Za-z0-9:._-]{1,128}$/;
+
+/**
+ * Frontend validation matching native Rust `validate_secret_ref` in `storage.rs`:
+ * ASCII `[A-Za-z0-9:._-]`, non-empty (when required), max 128 chars, no control chars.
+ */
+export function validateSecretRef(
+  rawRef: string,
+  opts?: { required?: boolean }
+): { ok: true; normalized: string } | { ok: false; error: string } {
+  if (/[\u0000-\u001F\u007F]/.test(rawRef)) {
+    return { ok: false, error: "secretRef must not contain control characters." };
+  }
+  const trimmed = rawRef.trim();
+  if (!trimmed) {
+    return opts?.required
+      ? { ok: false, error: "secretRef is required." }
+      : { ok: true, normalized: "" };
+  }
+  if (looksLikeRawSecret(trimmed)) {
+    return {
+      ok: false,
+      error: "secretRef is a reference ID (for example profile:openai); never paste an API key here.",
+    };
+  }
+  if (trimmed.length > 128) {
+    return { ok: false, error: "secretRef must be at most 128 characters." };
+  }
+  if (!SECRET_REF_PATTERN.test(trimmed)) {
+    return {
+      ok: false,
+      error: "secretRef may contain only ASCII letters, digits, ':', '.', '_', and '-'.",
+    };
+  }
+  return { ok: true, normalized: trimmed };
+}
+
 /**
  * Convenience frontend URL validation matching Central Hub's native HTTP security rules.
  * Native Rust boundary (`validate_endpoint_url` & credential binding) remains final authority.
@@ -212,22 +249,9 @@ export function validateSettingsDraft(draft: AppSettings): SettingsValidationRes
         );
       }
 
-      if (secretRef) {
-        if (/\s|[\u0000-\u001F\u007F]/.test(secretRef)) {
-          pushError(
-            "credentials",
-            `profile:${p.id}:secretRef`,
-            "secretRef must not contain whitespace or control characters.",
-            p.id
-          );
-        } else if (looksLikeRawSecret(secretRef)) {
-          pushError(
-            "credentials",
-            `profile:${p.id}:secretRef`,
-            "secretRef is a reference ID (for example profile:openai); never paste an API key here.",
-            p.id
-          );
-        }
+      const secretCheck = validateSecretRef(p.secretRef, { required: false });
+      if (!secretCheck.ok) {
+        pushError("credentials", `profile:${p.id}:secretRef`, secretCheck.error, p.id);
       }
     }
 
@@ -259,18 +283,13 @@ export function validateSettingsDraft(draft: AppSettings): SettingsValidationRes
   if (ais.timeBudgetSecs != null && (!Number.isFinite(ais.timeBudgetSecs) || ais.timeBudgetSecs < 1 || ais.timeBudgetSecs > 2_147_483)) {
     pushError("ais", "ais.timeBudgetSecs", "AIS time budget must be between 1 and 2147483 seconds.");
   }
-  const braveRef = ais.braveSecretRef.trim();
-  if (!braveRef) {
+  const braveCheck = validateSecretRef(ais.braveSecretRef, { required: true });
+  const braveRef = braveCheck.ok ? braveCheck.normalized : ais.braveSecretRef.trim();
+  if (!braveCheck.ok) {
     pushError(
       "credentials",
       "ais.braveSecretRef",
-      "Brave secretRef is required."
-    );
-  } else if (/\s|[\u0000-\u001F\u007F]/.test(braveRef) || looksLikeRawSecret(braveRef)) {
-    pushError(
-      "credentials",
-      "ais.braveSecretRef",
-      "Invalid Brave secretRef (use a reference ID such as 'ais:brave')."
+      braveRef ? braveCheck.error : "Brave secretRef is required."
     );
   }
 
@@ -312,10 +331,23 @@ export function validateSettingsDraft(draft: AppSettings): SettingsValidationRes
   };
 }
 
+export function pruneKeyDraftInputs(
+  prev: Readonly<Record<string, string>>,
+  remainingStagedSecrets: Readonly<Record<string, StagedSecretChange>>
+): Record<string, string> {
+  const next: Record<string, string> = {};
+  for (const [ref, change] of Object.entries(remainingStagedSecrets)) {
+    if (change.action === "set" && typeof prev[ref] === "string") {
+      next[ref] = prev[ref];
+    }
+  }
+  return next;
+}
+
 /**
  * Commit Settings draft first (preserving M4.1 persistence safety), and ONLY after durable
  * settings save succeeds, apply staged secret updates and deferred secret deletions.
- * Surfaces secret-store errors cleanly instead of silently swallowing them.
+ * Retains ONLY failed credential operations in remaining state so retries never replay succeeded ones.
  */
 export async function commitSettingsWithStagedSecrets(params: {
   draft: AppSettings;
@@ -324,7 +356,13 @@ export async function commitSettingsWithStagedSecrets(params: {
   onSave: (next: AppSettings) => Promise<void>;
   setSecretFn: (secretRef: string, value: string) => Promise<void>;
   deleteSecretFn: (secretRef: string) => Promise<void>;
-}): Promise<{ savedDraft: AppSettings; secretErrors: string[] }> {
+}): Promise<{
+  savedDraft: AppSettings;
+  secretErrors: string[];
+  remainingStagedSecrets: Record<string, StagedSecretChange>;
+  remainingPendingDeletedSecretRefs: string[];
+  succeededSecretRefs: string[];
+}> {
   const validation = validateSettingsDraft(params.draft);
   if (!validation.valid) {
     throw new Error(validation.errors[0]?.message ?? "Invalid settings.");
@@ -332,6 +370,9 @@ export async function commitSettingsWithStagedSecrets(params: {
 
   const savedDraft = validation.normalizedDraft;
   const secretErrors: string[] = [];
+  const remainingStagedSecrets: Record<string, StagedSecretChange> = {};
+  const remainingPendingDeletedSecretRefs: string[] = [];
+  const succeededSecretRefs: string[] = [];
 
   // Persist settings FIRST and apply removed-profile deferred deletions via M4.1 path.
   await commitSettingsSaveWithDeferredSecrets({
@@ -341,7 +382,9 @@ export async function commitSettingsWithStagedSecrets(params: {
     deleteSecretFn: async (ref) => {
       try {
         await params.deleteSecretFn(ref);
+        succeededSecretRefs.push(ref);
       } catch (err) {
+        remainingPendingDeletedSecretRefs.push(ref);
         secretErrors.push(
           `Could not delete key '${ref}': ${err instanceof Error ? err.message : String(err)}`
         );
@@ -356,7 +399,9 @@ export async function commitSettingsWithStagedSecrets(params: {
     if (change.action === "set") {
       try {
         await params.setSecretFn(ref, change.value);
+        succeededSecretRefs.push(ref);
       } catch (err) {
+        remainingStagedSecrets[ref] = change;
         secretErrors.push(
           `Could not store key '${ref}': ${err instanceof Error ? err.message : String(err)}`
         );
@@ -364,7 +409,9 @@ export async function commitSettingsWithStagedSecrets(params: {
     } else if (change.action === "delete") {
       try {
         await params.deleteSecretFn(ref);
+        succeededSecretRefs.push(ref);
       } catch (err) {
+        remainingStagedSecrets[ref] = change;
         secretErrors.push(
           `Could not delete key '${ref}': ${err instanceof Error ? err.message : String(err)}`
         );
@@ -372,5 +419,11 @@ export async function commitSettingsWithStagedSecrets(params: {
     }
   }
 
-  return { savedDraft, secretErrors };
+  return {
+    savedDraft,
+    secretErrors,
+    remainingStagedSecrets,
+    remainingPendingDeletedSecretRefs,
+    succeededSecretRefs,
+  };
 }

@@ -41,6 +41,7 @@ import {
   commitSettingsWithStagedSecrets,
   computeCredentialDisplayState,
   loadCredentialStatuses,
+  pruneKeyDraftInputs,
   validateSettingsDraft,
   type CredentialStatusEntry,
   type SettingsSectionId,
@@ -350,7 +351,13 @@ export function SettingsModal({ settings, onSave, onLanguageChange, onClose }: P
 
     setSaving(true);
     try {
-      const { savedDraft, secretErrors } = await commitSettingsWithStagedSecrets({
+      const {
+        savedDraft,
+        secretErrors,
+        remainingStagedSecrets,
+        remainingPendingDeletedSecretRefs,
+        succeededSecretRefs,
+      } = await commitSettingsWithStagedSecrets({
         draft,
         pendingDeletedSecretRefs,
         stagedSecrets,
@@ -359,12 +366,18 @@ export function SettingsModal({ settings, onSave, onLanguageChange, onClose }: P
         deleteSecretFn: deleteSecret,
       });
 
-      // Clear plaintext draft secrets from memory immediately after save succeeds
-      setKeyDraftInputs({});
-      setStagedSecrets({});
-      setPendingDeletedSecretRefs([]);
+      // Clear plaintext draft secrets ONLY for operations that succeeded; retain failed operations for retry.
+      setKeyDraftInputs((prev) => pruneKeyDraftInputs(prev, remainingStagedSecrets));
+      setStagedSecrets(remainingStagedSecrets);
+      setPendingDeletedSecretRefs(remainingPendingDeletedSecretRefs);
 
-      const refreshedRefs = Object.keys(stagedSecrets);
+      const refreshedRefs = Array.from(
+        new Set([
+          ...succeededSecretRefs,
+          ...Object.keys(remainingStagedSecrets),
+          ...remainingPendingDeletedSecretRefs,
+        ])
+      );
       if (refreshedRefs.length > 0) {
         const refreshedEntries = await loadCredentialStatuses(refreshedRefs, hasSecret);
         setSecretStatus((prev) => ({ ...prev, ...refreshedEntries }));

@@ -1,4 +1,31 @@
 export const MAX_CLEAN_PAGE_CHARS = 80_000;
+
+export const SUPPORTED_READ_CONTENT_TYPES = [
+  "text/html",
+  "application/xhtml+xml",
+  "text/plain",
+  "text/markdown",
+  "text/csv",
+  "application/json",
+  "application/xml",
+  "text/xml",
+] as const;
+
+const SUPPORTED_READ_CONTENT_TYPE_SET: ReadonlySet<string> = new Set(SUPPORTED_READ_CONTENT_TYPES);
+
+export function normalizeReadContentType(raw: string): string {
+  const idx = raw.indexOf(";");
+  return (idx === -1 ? raw : raw.slice(0, idx)).trim().toLowerCase();
+}
+
+export function isSupportedReadContentType(raw: string): boolean {
+  return SUPPORTED_READ_CONTENT_TYPE_SET.has(normalizeReadContentType(raw));
+}
+
+export function isHtmlReadContentType(raw: string): boolean {
+  const media = normalizeReadContentType(raw);
+  return media === "text/html" || media === "application/xhtml+xml";
+}
 const BOILERPLATE_PHRASES = [
   "accept all cookies",
   "manage cookie preferences",

@@ -7,7 +7,7 @@ import { TurnUsageCoverage } from "./usageCoverage";
 import type { UsageRecord } from "./usageLedger";
 import type { ProviderProfile, TurnPhase, CurrentTurnTrace } from "./types";
 import type { AisSettings, AisTransport, EvidencePacket, FallbackRecord, FallbackSettings } from "../ais/types";
-import { cleanPageContent, extractReadableText } from "../ais/htmlAndChunk";
+import { cleanPageContent, extractReadableText, isHtmlReadContentType, isSupportedReadContentType } from "../ais/htmlAndChunk";
 import { createAisBudgetScope } from "../ais/timeBudget";
 import { runWithCliFallback } from "../adapters/fallback";
 import { classifyExecutionError, ExecutionError, getExecutorCapabilities, isUserCancelledError, normalizeCancellationOrExecutionError, UserCancelledError, type ModelAdapter, type ModelMessage } from "../adapters/types";
@@ -248,8 +248,8 @@ export async function runCentralHubTurn(input: RunTurnInput): Promise<RunTurnRes
         } else {
           const page = await execute(attempt, () => transport.fetchPage(step.url, 12, budget!.signal));
           if (budget.expired) { attempt.state = "late_result_rejected"; block(task, need.id, "Research time limit reached."); return; }
-          if (page.status >= 400 || !/text\/|json|xml/i.test(page.contentType)) throw new Error(`READ unavailable: HTTP ${page.status}, ${page.contentType}`);
-          const content = cleanPageContent(/html/i.test(page.contentType) ? extractReadableText(page.body) : page.body);
+          if (page.status >= 400 || !isSupportedReadContentType(page.contentType)) throw new Error(`READ unavailable: HTTP ${page.status}, ${page.contentType || "<missing>"}`);
+          const content = cleanPageContent(isHtmlReadContentType(page.contentType) ? extractReadableText(page.body) : page.body);
           if (!content.trim()) throw new Error("READ returned no readable content");
           const finalUrl = informationUrl(page.finalUrl);
           let source = sources.find((s) => s.evidenceNeedId === need.id && s.url === step.url);

@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, State};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -287,23 +288,36 @@ struct CliStreamDeltaEvent {
     delta: String,
 }
 
+static CLI_TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
+
 struct TempDirGuard {
     path: PathBuf,
 }
 
 impl TempDirGuard {
     fn create(prefix: &str) -> Result<Self, String> {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
-            "central-hub-{prefix}-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir)
-            .map_err(|e| format!("Could not create an isolated temporary CLI directory: {e}"))?;
-        Ok(Self { path: dir })
+        let base = std::env::temp_dir();
+        fs::create_dir_all(&base)
+            .map_err(|e| format!("Could not prepare temporary base directory: {e}"))?;
+        let pid = std::process::id();
+        for _ in 0..16 {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let seq = CLI_TEMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = base.join(format!("central-hub-{prefix}-{pid}-{nanos}-{seq}"));
+            match fs::create_dir(&dir) {
+                Ok(()) => return Ok(Self { path: dir }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return Err(format!(
+                        "Could not create an isolated temporary CLI directory: {e}"
+                    ))
+                }
+            }
+        }
+        Err("Could not allocate a unique temporary CLI directory after retries.".to_string())
     }
 
     fn path(&self) -> &Path {
@@ -907,26 +921,105 @@ fn parse_codex_usage(val: &Value) -> Option<CodexUsage> {
     })
 }
 
-fn extract_codex_mcp_server_names(toml_text: &str) -> Vec<String> {
-    let mut names = Vec::new();
-    for raw in toml_text.lines() {
-        let line = raw.trim();
-        if let Some(rest) = line.strip_prefix("[mcp_servers.") {
-            if let Some(inner) = rest.strip_suffix(']') {
-                let first_seg = inner.split('.').next().unwrap_or("").trim();
-                let unquoted = first_seg.trim_matches('"').trim_matches('\'');
-                if !unquoted.is_empty()
-                    && unquoted
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-                    && !names.iter().any(|n| n == unquoted)
-                {
-                    names.push(unquoted.to_string());
+fn parse_toml_key_segment(input: &str) -> Option<(String, &str)> {
+    let s = input.trim_start_matches([' ', '\t']);
+    if let Some(rest) = s.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = rest.char_indices();
+        while let Some((idx, ch)) = chars.next() {
+            match ch {
+                '"' => return Some((out, &rest[idx + 1..])),
+                '\\' => {
+                    let (_, esc) = chars.next()?;
+                    match esc {
+                        '"' => out.push('"'),
+                        '\\' => out.push('\\'),
+                        _ => return None,
+                    }
                 }
+                c if c.is_control() => return None,
+                c => out.push(c),
+            }
+        }
+        None
+    } else if let Some(rest) = s.strip_prefix('\'') {
+        for (idx, ch) in rest.char_indices() {
+            if ch == '\'' {
+                return Some((rest[..idx].to_string(), &rest[idx + 1..]));
+            }
+            if ch.is_control() {
+                return None;
+            }
+        }
+        None
+    } else {
+        let end = s
+            .char_indices()
+            .find(|&(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
+            .map(|(i, _)| i)
+            .unwrap_or(s.len());
+        if end == 0 {
+            None
+        } else {
+            Some((s[..end].to_string(), &s[end..]))
+        }
+    }
+}
+
+fn parse_toml_table_header_keys(raw_line: &str) -> Option<Vec<String>> {
+    let trimmed = raw_line.trim_start_matches([' ', '\t']);
+    if trimmed.starts_with("[[") {
+        return None;
+    }
+    let mut rest = trimmed.strip_prefix('[')?;
+    let mut keys = Vec::new();
+    loop {
+        let (key, after_key) = parse_toml_key_segment(rest)?;
+        keys.push(key);
+        let after_ws = after_key.trim_start_matches([' ', '\t']);
+        if let Some(after_dot) = after_ws.strip_prefix('.') {
+            rest = after_dot;
+            continue;
+        }
+        let trailing = after_ws.strip_prefix(']')?.trim_start_matches([' ', '\t']);
+        if trailing.is_empty() || trailing.starts_with('#') {
+            return Some(keys);
+        }
+        return None;
+    }
+}
+
+fn extract_codex_mcp_server_names(toml_text: &str) -> Vec<String> {
+    let text = toml_text.strip_prefix('\u{FEFF}').unwrap_or(toml_text);
+    let mut names = Vec::new();
+    for raw in text.lines() {
+        let Some(keys) = parse_toml_table_header_keys(raw) else {
+            continue;
+        };
+        if keys.len() >= 2 && keys[0] == "mcp_servers" {
+            let server_name = &keys[1];
+            if !server_name.is_empty()
+                && !server_name.chars().any(char::is_control)
+                && !names.iter().any(|n| n == server_name)
+            {
+                names.push(server_name.clone());
             }
         }
     }
     names
+}
+
+fn format_codex_mcp_disable_override(name: &str) -> String {
+    if !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    {
+        format!("mcp_servers.{name}.enabled=false")
+    } else {
+        let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("mcp_servers.\"{escaped}\".enabled=false")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1039,7 +1132,7 @@ fn build_codex_turn_command_with_config(
 
     for mcp_name in discover_codex_mcp_servers_in_dir(codex_cfg.config_dir.as_deref()) {
         args.push("-c".to_string());
-        args.push(format!("mcp_servers.{mcp_name}.enabled=false"));
+        args.push(format_codex_mcp_disable_override(&mcp_name));
     }
 
     let mut cmd = build_launch_command(launch, &args)?;
@@ -1823,6 +1916,56 @@ setInterval(() => {}, 1000);
     }
 
     #[test]
+    fn m7a_temp_dir_guard_creates_unique_isolated_dirs_rapidly_and_concurrently() {
+        let mut guards = Vec::new();
+        for _ in 0..32 {
+            guards.push(TempDirGuard::create("m7a-seq").unwrap());
+        }
+
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            handles.push(std::thread::spawn(|| {
+                let mut local = Vec::new();
+                for _ in 0..8 {
+                    local.push(TempDirGuard::create("m7a-conc").unwrap());
+                }
+                local
+            }));
+        }
+        for h in handles {
+            guards.extend(h.join().unwrap());
+        }
+
+        let total = guards.len();
+        assert_eq!(total, 96);
+        let unique: std::collections::HashSet<PathBuf> =
+            guards.iter().map(|g| g.path().to_path_buf()).collect();
+        assert_eq!(
+            unique.len(),
+            total,
+            "TempDirGuard::create produced duplicate paths across rapid/concurrent calls"
+        );
+        for g in &guards {
+            assert!(g.path().is_dir());
+        }
+
+        let rest = guards.split_off(48);
+        let dropped_paths: Vec<PathBuf> = guards.iter().map(|g| g.path().to_path_buf()).collect();
+        drop(guards);
+        for p in &dropped_paths {
+            assert!(!p.exists(), "dropped guard path should be cleaned up: {p:?}");
+        }
+        for g in &rest {
+            assert!(g.path().is_dir(), "live guard path was removed by sibling drop: {:?}", g.path());
+        }
+        let rest_paths: Vec<PathBuf> = rest.iter().map(|g| g.path().to_path_buf()).collect();
+        drop(rest);
+        for p in &rest_paths {
+            assert!(!p.exists());
+        }
+    }
+
+    #[test]
     fn extracts_codex_mcp_server_names_from_toml() {
         let sample = r#"
 [mcp_servers.node_repl]
@@ -2356,5 +2499,92 @@ process.stdout.write(JSON.stringify(out));
         );
         assert!(observed["sentinel"].is_null());
         assert!(observed["apiKey"].is_null());
+    }
+
+    #[test]
+    fn m7b_extracts_codex_mcp_server_names_and_handles_edge_cases() {
+        let toml = concat!(
+            "\u{FEFF}",
+            "[features]\n",
+            "multi_agent = false\n",
+            "[mcp_servers]\n",
+            "timeout = 30\n",
+            "# [mcp_servers.commented_out]\n",
+            "[mcp_servers.foo]\n",
+            "[mcp_servers.bar] # local server\n",
+            "  [  mcp_servers . spaced_srv  ]   # trailing comment\n",
+            "[mcp_servers.\"my.srv\"]\n",
+            "[mcp_servers.'other.srv']\n",
+            "[mcp_servers.\"my.srv\".env]\n",
+            "[mcp_servers.\"foo#bar\"] # comment with # hash\n",
+            "[mcp_servers.\"a\\\\b\"]\n",
+            "[mcp_servers.'c\\d']\n",
+            "[mcp_servers.foo]\n",
+            "[mcp_servers.\"foo\"]\n",
+            "[mcp_servers.foo.tools.sub]\n",
+            "[model_providers.openai]\n",
+            "[mcp_servers.unclosed\n",
+            "[mcp_servers.\"unclosed]\n",
+            "[mcp_servers.]\n",
+            "[mcp_servers.\"\"]\n",
+            "[mcp_servers.bad] trailing_garbage\n",
+            "[mcp_servers.bad name]\n",
+            "[[mcp_servers.array_table]]\n",
+        );
+
+        assert_eq!(
+            extract_codex_mcp_server_names(toml),
+            vec![
+                "foo".to_string(),
+                "bar".to_string(),
+                "spaced_srv".to_string(),
+                "my.srv".to_string(),
+                "other.srv".to_string(),
+                "foo#bar".to_string(),
+                "a\\b".to_string(),
+                "c\\d".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn m7b_h5_codex_home_disables_commented_and_quoted_dotted_mcp_servers() {
+        let codex_home_dir = TempDirGuard::create("m7b-codex-home").unwrap();
+        fs::write(
+            codex_home_dir.path().join("config.toml"),
+            concat!(
+                "[mcp_servers.plain] # comment\n",
+                "command = \"node\"\n",
+                "[mcp_servers.\"my.srv\"]\n",
+                "command = \"python\"\n",
+                "[mcp_servers.'single.srv'] # local\n",
+                "command = \"deno\"\n",
+                "[mcp_servers.\"quote\\\"srv\"]\n",
+                "command = \"npx\"\n",
+            ),
+        )
+        .unwrap();
+
+        let codex_cfg = resolve_codex_config_source(
+            Some(codex_home_dir.path().as_os_str().to_os_string()),
+            None,
+        );
+        let child_cwd = TempDirGuard::create("m7b-codex-cwd").unwrap();
+        let fake_bin = child_cwd.path().join("codex.exe");
+        fs::write(&fake_bin, b"").unwrap();
+        let launch = ResolvedCliLaunch {
+            program: fake_bin,
+            prefix_args: Vec::new(),
+        };
+
+        let (args, _cmd) =
+            build_codex_turn_command_with_config(&launch, false, child_cwd.path(), &codex_cfg)
+                .unwrap();
+
+        assert!(args.contains(&"mcp_servers.plain.enabled=false".to_string()), "args={args:?}");
+        assert!(args.contains(&"mcp_servers.\"my.srv\".enabled=false".to_string()), "args={args:?}");
+        assert!(args.contains(&"mcp_servers.\"single.srv\".enabled=false".to_string()), "args={args:?}");
+        assert!(args.contains(&"mcp_servers.\"quote\\\"srv\".enabled=false".to_string()), "args={args:?}");
+        assert!(!args.contains(&"mcp_servers.\"my.srv\".env.enabled=false".to_string()));
     }
 }

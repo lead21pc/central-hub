@@ -113,4 +113,51 @@ describe("C3a current AIS transport and native bridge", () => {
     native.mockRejectedValue(new Error("cache deletion denied"));
     await expect(clearAisCache()).rejects.toThrow("cache deletion denied");
   });
+
+  it.each([
+    { ct: "text/html", accept: true, isHtml: true },
+    { ct: "application/xhtml+xml", accept: true, isHtml: true },
+    { ct: "text/plain", accept: true, isHtml: false },
+    { ct: "text/markdown", accept: true, isHtml: false },
+    { ct: "text/csv", accept: true, isHtml: false },
+    { ct: "application/json", accept: true, isHtml: false },
+    { ct: "application/xml", accept: true, isHtml: false },
+    { ct: "text/xml", accept: true, isHtml: false },
+    { ct: "text/html; charset=utf-8", accept: true, isHtml: true },
+    { ct: "application/json; charset=UTF-8", accept: true, isHtml: false },
+    { ct: "TEXT/HTML; CHARSET=UTF-8", accept: true, isHtml: true },
+    { ct: "Text/Markdown", accept: true, isHtml: false },
+    { ct: "image/png", accept: false, isHtml: false },
+    { ct: "application/pdf", accept: false, isHtml: false },
+    { ct: "text/javascript", accept: false, isHtml: false },
+    { ct: "text/css", accept: false, isHtml: false },
+    { ct: "image/png; note=text/html", accept: false, isHtml: false },
+    { ct: "", accept: false, isHtml: false },
+    { ct: "   ", accept: false, isHtml: false },
+  ])("M1: enforces aligned READ Content-Type contract for '$ct'", async ({ ct, accept, isHtml }) => {
+    native.mockResolvedValue({
+      finalUrl: "https://example.com/",
+      status: 200,
+      contentType: ct,
+      body: isHtml ? "<main><p>PARSED_M1_BODY</p></main>" : "PARSED_M1_BODY",
+      truncated: false,
+    });
+    const result = await runCentralHubTurn({
+      userText: "Fixture",
+      history: [],
+      mainAdapter: model("READ"),
+      aisTransport: transport(),
+    });
+    const readAttempt = result.trace.informationAttempts!.find((a) => a.action === "READ")!;
+    if (accept) {
+      expect(readAttempt.state).toBe("succeeded");
+      expect(result.trace.ais.actualReads).toEqual([
+        expect.objectContaining({ content: "PARSED_M1_BODY", readLevel: "extracted_page" }),
+      ]);
+    } else {
+      expect(readAttempt.state).toBe("failed");
+      expect(readAttempt.error).toContain("READ unavailable");
+      expect(result.trace.ais.actualReads).toEqual([]);
+    }
+  });
 });

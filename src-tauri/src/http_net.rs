@@ -40,6 +40,29 @@ fn is_cancelled(rx: &Option<watch::Receiver<bool>>) -> bool {
 const MAX_SAFE_FETCH_BYTES: usize = 2 * 1024 * 1024; // 2 MB cap
 const MAX_SAFE_REDIRECTS: usize = 5;
 const MAX_STREAM_LINE_BYTES: usize = 4 * 1024 * 1024; // 4 MiB buffered line cap
+const SUPPORTED_READ_CONTENT_TYPES: [&str; 8] = [
+    "text/html",
+    "application/xhtml+xml",
+    "text/plain",
+    "text/markdown",
+    "text/csv",
+    "application/json",
+    "application/xml",
+    "text/xml",
+];
+
+fn normalize_read_content_type(raw: &str) -> String {
+    raw.split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn is_supported_read_content_type(raw: &str) -> bool {
+    let media_type = normalize_read_content_type(raw);
+    SUPPORTED_READ_CONTENT_TYPES.contains(&media_type.as_str())
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -800,13 +823,13 @@ where
             return Err(format!("HTTP {status_code} while fetching '{}'", current));
         }
 
-        let ct_lower = content_type.to_ascii_lowercase();
-        let allowed_ct = ct_lower.is_empty()
-            || ct_lower.contains("text/html")
-            || ct_lower.contains("application/xhtml+xml")
-            || ct_lower.contains("text/plain");
-        if !allowed_ct {
-            return Err(format!("Unsupported content type: {content_type}"));
+        if !is_supported_read_content_type(&content_type) {
+            let shown = if content_type.trim().is_empty() {
+                "<missing>"
+            } else {
+                content_type.as_str()
+            };
+            return Err(format!("Unsupported content type: {shown}"));
         }
 
         let mut buf: Vec<u8> = Vec::new();
@@ -2078,5 +2101,72 @@ mod tests {
         let oversized = vec![b'A'; MAX_STREAM_LINE_BYTES + 8192];
         let err = run_split_stream_fixture(vec![oversized]).await.unwrap_err();
         assert!(err.contains("maximum buffered size") || err.contains("stream line"));
+    }
+
+    #[tokio::test]
+    async fn m1_read_content_type_contract_table() {
+        let cases: &[(&str, Option<&str>, bool)] = &[
+            ("text/html", Some("text/html"), true),
+            ("application/xhtml+xml", Some("application/xhtml+xml"), true),
+            ("text/plain", Some("text/plain"), true),
+            ("text/markdown", Some("text/markdown"), true),
+            ("text/csv", Some("text/csv"), true),
+            ("application/json", Some("application/json"), true),
+            ("application/xml", Some("application/xml"), true),
+            ("text/xml", Some("text/xml"), true),
+            ("text/html; charset=utf-8", Some("text/html; charset=utf-8"), true),
+            ("application/json; charset=UTF-8", Some("application/json; charset=UTF-8"), true),
+            ("TEXT/HTML; CHARSET=UTF-8", Some("TEXT/HTML; CHARSET=UTF-8"), true),
+            ("Text/Markdown", Some("Text/Markdown"), true),
+            ("image/png", Some("image/png"), false),
+            ("application/pdf", Some("application/pdf"), false),
+            ("text/javascript", Some("text/javascript"), false),
+            ("text/css", Some("text/css"), false),
+            ("image/png; note=text/html", Some("image/png; note=text/html"), false),
+            ("empty Content-Type", Some(""), false),
+            ("whitespace Content-Type", Some("   "), false),
+            ("missing Content-Type", None, false),
+        ];
+
+        for (label, header_val, should_accept) in cases {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let ct_line = header_val
+                .map(|v| format!("Content-Type: {v}\r\n"))
+                .unwrap_or_default();
+            let srv = tokio::spawn(async move {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let mut buf = [0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    let body = "Readable body";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\n{ct_line}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            });
+
+            let res = safe_fetch_web_page_inner(
+                &format!("http://m1.example:{}/doc", addr.port()),
+                Some(5),
+                None,
+                |ip| ip != addr.ip(),
+                move |_h, _p| async move { Ok(vec![addr]) },
+            )
+            .await;
+            let _ = srv.await;
+
+            if *should_accept {
+                let ok = res.unwrap_or_else(|e| panic!("Expected accept for '{label}', got err: {e}"));
+                assert_eq!(ok.body, "Readable body", "case={label}");
+            } else {
+                let err = res.expect_err(&format!("Expected reject for '{label}'"));
+                assert!(
+                    err.contains("Unsupported content type"),
+                    "Unexpected error for '{label}': {err}"
+                );
+            }
+        }
     }
 }
