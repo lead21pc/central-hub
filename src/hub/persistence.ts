@@ -834,7 +834,10 @@ export class PersistenceSaveTracker {
   private settingsInMemory: AppSettings;
   private sessionsDirty = false;
   private settingsDirty = false;
-  private errorMessage: string | null = null;
+  private sessionsSeq = 0;
+  private settingsSeq = 0;
+  private sessionsError: string | null = null;
+  private settingsError: string | null = null;
 
   constructor(initialSessions: ChatSession[], initialSettings: AppSettings) {
     this.sessionsInMemory = initialSessions;
@@ -847,11 +850,14 @@ export class PersistenceSaveTracker {
     hasUnpersistedChanges: boolean;
     errorMessage: string | null;
   } {
+    const errors = [this.sessionsError, this.settingsError].filter(
+      (msg): msg is string => Boolean(msg)
+    );
     return {
       sessions: this.sessionsInMemory,
       settings: this.settingsInMemory,
       hasUnpersistedChanges: this.sessionsDirty || this.settingsDirty,
-      errorMessage: this.errorMessage,
+      errorMessage: errors.length > 0 ? errors.join(" | ") : null,
     };
   }
 
@@ -862,29 +868,33 @@ export class PersistenceSaveTracker {
   ): void {
     this.sessionsInMemory = sessions;
     this.settingsInMemory = settings;
+    this.sessionsSeq += 1;
+    this.settingsSeq += 1;
     this.sessionsDirty = Boolean(initialDirty?.sessions);
     this.settingsDirty = Boolean(initialDirty?.settings);
-    this.errorMessage =
-      this.sessionsDirty || this.settingsDirty
-        ? (initialDirty?.errorMessage ?? "Recovered backup data has not been saved to disk.")
-        : null;
+    const defaultMsg = initialDirty?.errorMessage ?? "Recovered backup data has not been saved to disk.";
+    this.sessionsError = this.sessionsDirty ? defaultMsg : null;
+    this.settingsError = this.settingsDirty ? defaultMsg : null;
   }
 
   async saveSessionsTracked(
     next: ChatSession[],
     writer: (sessions: ChatSession[]) => Promise<void>
   ): Promise<boolean> {
+    const seq = ++this.sessionsSeq;
     this.sessionsInMemory = next;
     this.sessionsDirty = true;
     try {
       await writer(next);
-      this.sessionsDirty = false;
-      if (!this.settingsDirty) {
-        this.errorMessage = null;
+      if (seq === this.sessionsSeq) {
+        this.sessionsDirty = false;
+        this.sessionsError = null;
       }
       return true;
     } catch (err) {
-      this.errorMessage = err instanceof Error ? err.message : String(err);
+      if (seq === this.sessionsSeq) {
+        this.sessionsError = err instanceof Error ? err.message : String(err);
+      }
       return false;
     }
   }
@@ -893,51 +903,63 @@ export class PersistenceSaveTracker {
     next: AppSettings,
     writer: (settings: AppSettings) => Promise<void>
   ): Promise<boolean> {
+    const seq = ++this.settingsSeq;
     this.settingsInMemory = next;
     this.settingsDirty = true;
     try {
       await writer(next);
-      this.settingsDirty = false;
-      if (!this.sessionsDirty) {
-        this.errorMessage = null;
+      if (seq === this.settingsSeq) {
+        this.settingsDirty = false;
+        this.settingsError = null;
       }
       return true;
     } catch (err) {
-      this.errorMessage = err instanceof Error ? err.message : String(err);
+      if (seq === this.settingsSeq) {
+        this.settingsError = err instanceof Error ? err.message : String(err);
+      }
       return false;
     }
   }
 
   markSettingsSavedExternally(next: AppSettings): void {
+    this.settingsSeq += 1;
     this.settingsInMemory = next;
     this.settingsDirty = false;
-    if (!this.sessionsDirty) {
-      this.errorMessage = null;
-    }
+    this.settingsError = null;
   }
 
   async retryPending(writers: {
     saveSessions: (sessions: ChatSession[]) => Promise<void>;
     saveSettings: (settings: AppSettings) => Promise<void>;
   }): Promise<boolean> {
-    let lastError: string | null = null;
     if (this.sessionsDirty) {
+      const seq = ++this.sessionsSeq;
       try {
         await writers.saveSessions(this.sessionsInMemory);
-        this.sessionsDirty = false;
+        if (seq === this.sessionsSeq) {
+          this.sessionsDirty = false;
+          this.sessionsError = null;
+        }
       } catch (err) {
-        lastError = err instanceof Error ? err.message : String(err);
+        if (seq === this.sessionsSeq) {
+          this.sessionsError = err instanceof Error ? err.message : String(err);
+        }
       }
     }
     if (this.settingsDirty) {
+      const seq = ++this.settingsSeq;
       try {
         await writers.saveSettings(this.settingsInMemory);
-        this.settingsDirty = false;
+        if (seq === this.settingsSeq) {
+          this.settingsDirty = false;
+          this.settingsError = null;
+        }
       } catch (err) {
-        lastError = err instanceof Error ? err.message : String(err);
+        if (seq === this.settingsSeq) {
+          this.settingsError = err instanceof Error ? err.message : String(err);
+        }
       }
     }
-    this.errorMessage = this.sessionsDirty || this.settingsDirty ? lastError : null;
     return !this.sessionsDirty && !this.settingsDirty;
   }
 }

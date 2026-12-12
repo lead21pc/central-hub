@@ -543,3 +543,152 @@ describe("cutover regressions", () => {
     expect(r.trace.blockers).toContain("Dependencies are not complete.");
   });
 });
+
+describe("M5 retry semantics", () => {
+  it.each([
+    ["timeout error message", () => new Error("Codex CLI timed out (180s).")],
+    ["execution_unknown ExecutionError", () => new ExecutionError("execution_unknown", "HTTP request timed out")],
+  ])("M5a: does not replay model inference on %s or trigger CLI fallback", async (_label, makeErr) => {
+    const cli = model(makeErr);
+    Object.defineProperty(cli.adapter, "profile", { value: { ...profile, id: "cli-codex", kind: "cli-codex" } });
+    const fb = model([{ tasks: [task([])], evaluations: [evaluation()], nextStep: respond() }]);
+    await expect(
+      runCentralHubTurn(input(cli.adapter, { fallbackApiAdapter: fb.adapter, fallbackSettings: { enabled: true, apiProfileId: "fb" } }))
+    ).rejects.toMatchObject({ executionState: "execution_unknown" });
+    expect(cli.requests).toHaveLength(1);
+    expect(fb.complete).not.toHaveBeenCalled();
+  });
+
+  it("M5b: routes CLI 429 directly to eligible API fallback without wasted CLI retries", async () => {
+    const cli = model(() => new Error("HTTP 429 rate limit"));
+    Object.defineProperty(cli.adapter, "profile", { value: { ...profile, id: "cli-codex", kind: "cli-codex" } });
+    const fb = model([{ tasks: [task([])], evaluations: [evaluation()], nextStep: respond(true, "Fallback answer") }]);
+    Object.defineProperty(fb.adapter, "profile", { value: { ...profile, id: "api-fb", name: "Fallback API", kind: "openai-compatible" } });
+    const r = await runCentralHubTurn(
+      input(cli.adapter, { fallbackApiAdapter: fb.adapter, fallbackSettings: { enabled: true, apiProfileId: "api-fb" } })
+    );
+    expect(cli.requests).toHaveLength(1);
+    expect(fb.requests).toHaveLength(1);
+    expect(r.answer).toBe("Fallback answer");
+    expect(r.trace.fallbacks).toHaveLength(1);
+  });
+
+  it("M5b: does not retry or force fallback on 429 when CLI fallback is disabled or primary is API", async () => {
+    const cli = model(() => new Error("HTTP 429 rate limit"));
+    Object.defineProperty(cli.adapter, "profile", { value: { ...profile, id: "cli-codex", kind: "cli-codex" } });
+    const fb = model([]);
+    await expect(
+      runCentralHubTurn(input(cli.adapter, { fallbackApiAdapter: fb.adapter, fallbackSettings: { enabled: false, apiProfileId: null } }))
+    ).rejects.toThrow(/429/);
+    expect(cli.requests).toHaveLength(1);
+    expect(fb.complete).not.toHaveBeenCalled();
+
+    const api = model(() => new Error("HTTP 429 Too Many Requests"));
+    await expect(runCentralHubTurn(input(api.adapter))).rejects.toThrow(/429/);
+    expect(api.requests).toHaveLength(1);
+  });
+
+  it("M5c: waits 500ms then 1500ms between transient 503 retries", async () => {
+    vi.useFakeTimers();
+    try {
+      const m = model([
+        new Error("503 temporary"),
+        new Error("503 temporary"),
+        { tasks: [task([])], evaluations: [evaluation()], nextStep: respond() },
+      ]);
+      const pending = runCentralHubTurn(input(m.adapter));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(m.requests).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(499);
+      expect(m.requests).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(m.requests).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1499);
+      expect(m.requests).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(m.requests).toHaveLength(3);
+      const r = await pending;
+      expect(r.answer).toBe("Answer");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["HTTP 408 Request Timeout", "HTTP 502 Bad Gateway", "HTTP 504 Gateway Timeout"])(
+    "M5c: retries transient %s with backoff",
+    async (msg) => {
+      vi.useFakeTimers();
+      try {
+        const m = model([
+          new Error(msg),
+          new Error(msg),
+          { tasks: [task([])], evaluations: [evaluation()], nextStep: respond() },
+        ]);
+        const pending = runCentralHubTurn(input(m.adapter));
+        await vi.advanceTimersByTimeAsync(500);
+        await vi.advanceTimersByTimeAsync(1500);
+        const r = await pending;
+        expect(m.requests).toHaveLength(3);
+        expect(r.answer).toBe("Answer");
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
+
+  it("M5c: cancels immediately during backoff without waiting for timer or dispatching retry", async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const m = model(() => new Error("503 temporary"));
+      const pending = runCentralHubTurn(input(m.adapter, { signal: controller.signal }));
+      const rejection = expect(pending).rejects.toMatchObject({ cancelledByUser: true, executionState: "execution_unknown" });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(m.requests).toHaveLength(1);
+      controller.abort();
+      await rejection;
+      expect(m.requests).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("M5c: does not schedule backoff timers on first-attempt success", async () => {
+    vi.useFakeTimers();
+    try {
+      const m = model([{ tasks: [task([])], evaluations: [evaluation()], nextStep: respond() }]);
+      const r = await runCentralHubTurn(input(m.adapter));
+      expect(m.requests).toHaveLength(1);
+      expect(r.answer).toBe("Answer");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("M5c: stops SEARCH retry backoff when research time budget expires without aborting turn", async () => {
+    vi.useFakeTimers();
+    try {
+      const m = model([
+        { tasks: [task()], evaluations: [], nextStep: search() },
+        { evaluations: [], nextStep: respond(false, "Time budget reached") },
+      ]);
+      const t = transport({ braveSearch: vi.fn(async () => { throw new Error("503 temporary"); }) });
+      const pending = runCentralHubTurn(
+        input(m.adapter, { aisTransport: t, aisSettings: { ...DEFAULT_APP_SETTINGS.ais!, timeBudgetSecs: 0.2 } })
+      );
+      await vi.advanceTimersByTimeAsync(250);
+      const r = await pending;
+      expect(t.braveSearch).toHaveBeenCalledTimes(1);
+      expect(r.answer).toBe("Time budget reached");
+      expect(r.trace.tasks?.[0].evidenceNeeds[0].status).toBe("blocked");
+      expect(r.trace.blockers).toContain("Research time limit reached.");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

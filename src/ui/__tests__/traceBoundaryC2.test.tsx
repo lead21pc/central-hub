@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "node:http";
 import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
@@ -11,7 +11,7 @@ import { runCentralHubTurn } from "../../hub/orchestrator";
 import { createNewSession, DEFAULT_APP_SETTINGS, exportSessionsToJson, loadInitialAppState, normalizeChatSessions, parseAndMergeImportedSessions, PersistenceSaveTracker } from "../../hub/persistence";
 import { isCurrentTurnTrace, type CurrentTurnTrace, type TurnTrace } from "../../hub/types";
 import type { LegacyTurnTrace } from "../../hub/legacyTrace";
-import { TraceContent, TracePanel } from "../TracePanel";
+import { TraceContent, TracePanel, TraceSourceLink } from "../TracePanel";
 import { buildTraceDetailModel, buildTraceSummary } from "../traceSummary";
 import { makeUiText, UiLanguageContext } from "../i18n";
 
@@ -167,5 +167,60 @@ describe("C2 current / historical trace compatibility", () => {
       server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve()));
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it("H4: enforces external URL validation on CurrentTraceView links without unsafe href or target=_blank", async () => {
+    const trace = await currentTrace();
+    trace.ais.status = "EXECUTED";
+    trace.ais.sources = [
+      { index: 1, title: "Valid", url: "https://example.com", readLevel: "extracted_page" },
+      { index: 2, title: "JsXss", url: "javascript:alert(1)", readLevel: "search_snippet_only" },
+      { index: 3, title: "FileLeak", url: "file:///C:/Windows/win.ini", readLevel: "search_snippet_only" },
+      { index: 4, title: "DataUri", url: "data:text/html,<script>alert(1)</script>", readLevel: "search_snippet_only" },
+    ];
+    trace.ais.actualReads = [trace.ais.sources[0], trace.ais.sources[1]];
+
+    const imported = parseAndMergeImportedSessions([], exportSessionsToJson([sessionWith(trace)])).sessions[0];
+    const restored = imported.messages[0].trace as CurrentTurnTrace;
+    const html = renderToStaticMarkup(<TraceContent trace={restored} />);
+
+    expect(html).toContain('href="https://example.com/"');
+    expect(html).not.toContain('href="javascript:');
+    expect(html).not.toContain('href="file:');
+    expect(html).not.toContain('href="data:');
+    expect(html).not.toContain('target="_blank"');
+    expect(html).toContain("JsXss");
+    expect(html).toContain("FileLeak");
+    expect(html).toContain("DataUri");
+
+    const openSpy = vi.fn();
+    const validEl = TraceSourceLink({
+      url: "https://example.com",
+      label: "Valid",
+      onOpenExternalLink: openSpy,
+    });
+    expect(validEl.type).toBe("a");
+    expect(validEl.props.href).toBe("https://example.com/");
+    expect(validEl.props.target).toBeUndefined();
+    const preventDefault = vi.fn();
+    validEl.props.onClick({ preventDefault });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(openSpy).toHaveBeenCalledWith("https://example.com/");
+
+    for (const unsafeUrl of [
+      "javascript:alert(1)",
+      "file:///C:/Windows/win.ini",
+      "data:text/html,<script>alert(1)</script>",
+    ]) {
+      const unsafeEl = TraceSourceLink({
+        url: unsafeUrl,
+        label: "Unsafe",
+        onOpenExternalLink: openSpy,
+      });
+      expect(unsafeEl.type).toBe("span");
+      expect(unsafeEl.props.href).toBeUndefined();
+      expect(unsafeEl.props.onClick).toBeUndefined();
+    }
+    expect(openSpy).toHaveBeenCalledTimes(1);
   });
 });

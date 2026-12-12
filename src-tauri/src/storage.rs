@@ -168,15 +168,18 @@ fn backup_path_for(dest: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-pub fn atomic_write_with_backup(
+pub fn atomic_write_with_validated_backup<V>(
     path: &Path,
     content: &str,
-    backup_kind: Option<ExpectedJsonKind>,
-) -> Result<(), String> {
-    if let Some(kind) = backup_kind {
+    validator: Option<V>,
+) -> Result<(), String>
+where
+    V: Fn(&str) -> bool,
+{
+    if let Some(validate) = validator {
         if path.is_file() {
             if let Ok(existing) = read_to_string_with_retry(path) {
-                if is_valid_json_kind(&existing, kind) {
+                if validate(&existing) {
                     let clean_existing = strip_utf8_bom(&existing);
                     let bak = backup_path_for(path);
                     let _ = write_temp_and_replace(&bak, clean_existing);
@@ -185,6 +188,21 @@ pub fn atomic_write_with_backup(
         }
     }
     write_temp_and_replace(path, content)
+}
+
+pub fn atomic_write_with_backup(
+    path: &Path,
+    content: &str,
+    backup_kind: Option<ExpectedJsonKind>,
+) -> Result<(), String> {
+    match backup_kind {
+        Some(kind) => atomic_write_with_validated_backup(
+            path,
+            content,
+            Some(|raw: &str| is_valid_json_kind(raw, kind)),
+        ),
+        None => atomic_write_with_validated_backup::<fn(&str) -> bool>(path, content, None),
+    }
 }
 
 fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
@@ -220,13 +238,14 @@ fn quarantine_corrupt_file(primary_path: &Path) -> Result<PathBuf, String> {
     }
 }
 
-pub fn load_json_with_recovery_with_writer<F>(
+pub fn load_json_with_recovery_with_validator<V, F>(
     dir: &Path,
     file_name: &str,
-    expected: ExpectedJsonKind,
+    validator: V,
     restore_writer: F,
 ) -> Result<PersistedLoadResult, String>
 where
+    V: Fn(&str) -> bool,
     F: Fn(&Path, &str) -> Result<(), String>,
 {
     let primary_path = dir.join(file_name);
@@ -241,7 +260,7 @@ where
 
     match read_to_string_with_retry(&primary_path) {
         Ok(raw) => {
-            if is_valid_json_kind(&raw, expected) {
+            if validator(&raw) {
                 return Ok(PersistedLoadResult {
                     status: "ok".to_string(),
                     raw: Some(strip_utf8_bom(&raw).to_string()),
@@ -268,7 +287,7 @@ where
     let bak_path = backup_path_for(&primary_path);
     if bak_path.is_file() {
         if let Ok(bak_raw) = read_to_string_with_retry(&bak_path) {
-            if is_valid_json_kind(&bak_raw, expected) {
+            if validator(&bak_raw) {
                 let clean_bak = strip_utf8_bom(&bak_raw).to_string();
                 match restore_writer(&primary_path, &clean_bak) {
                     Ok(()) => {
@@ -304,6 +323,23 @@ where
             "Corrupt file '{file_name}' was quarantined at '{quarantined_str}' (no valid backup)."
         )),
     })
+}
+
+pub fn load_json_with_recovery_with_writer<F>(
+    dir: &Path,
+    file_name: &str,
+    expected: ExpectedJsonKind,
+    restore_writer: F,
+) -> Result<PersistedLoadResult, String>
+where
+    F: Fn(&Path, &str) -> Result<(), String>,
+{
+    load_json_with_recovery_with_validator(
+        dir,
+        file_name,
+        |raw| is_valid_json_kind(raw, expected),
+        restore_writer,
+    )
 }
 
 pub fn load_json_with_recovery_inner(
@@ -563,24 +599,137 @@ pub fn save_sessions(app: AppHandle, sessions_json: String) -> Result<(), String
     atomic_write_with_backup(&path, clean, Some(ExpectedJsonKind::Array))
 }
 
+fn is_non_negative_json_number(v: &Value) -> bool {
+    match v {
+        Value::Number(n) => {
+            n.as_u64().is_some() || n.as_f64().is_some_and(|f| f.is_finite() && f >= 0.0)
+        }
+        _ => false,
+    }
+}
+
+pub fn is_valid_usage_ledger_json(text: &str) -> bool {
+    let cleaned = strip_utf8_bom(text);
+    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(cleaned) else {
+        return false;
+    };
+    if obj.get("version").and_then(|v| v.as_u64()) != Some(1) {
+        return false;
+    }
+    if let Some(ib) = obj.get("incompleteBefore") {
+        if !ib.as_str().is_some_and(|s| !s.trim().is_empty()) {
+            return false;
+        }
+    }
+    let Some(Value::Array(records)) = obj.get("records") else {
+        return false;
+    };
+    for item in records {
+        let Some(rec) = item.as_object() else {
+            return false;
+        };
+        let Some(turn_id) = rec.get("turnId").and_then(|v| v.as_str()) else {
+            return false;
+        };
+        let Some(profile_id) = rec.get("profileId").and_then(|v| v.as_str()) else {
+            return false;
+        };
+        let Some(phase) = rec.get("phase").and_then(|v| v.as_str()) else {
+            return false;
+        };
+        if !matches!(phase, "router" | "ais" | "main") {
+            return false;
+        }
+        let Some(executor_kind) = rec.get("executorKind").and_then(|v| v.as_str()) else {
+            return false;
+        };
+        if !matches!(executor_kind, "openai-compatible" | "cli-codex" | "cli-claude") {
+            return false;
+        }
+        let Some(completeness) = rec.get("completeness").and_then(|v| v.as_str()) else {
+            return false;
+        };
+        if !matches!(completeness, "complete" | "partial" | "unknown") {
+            return false;
+        }
+        let Some(ts) = rec.get("timestamp").and_then(|v| v.as_str()) else {
+            return false;
+        };
+        if ts.trim().is_empty() {
+            return false;
+        }
+        let Ok(expected_id) = serde_json::to_string(&[turn_id, phase, profile_id]) else {
+            return false;
+        };
+        if rec.get("id").and_then(|v| v.as_str()) != Some(expected_id.as_str()) {
+            return false;
+        }
+        match rec.get("usage") {
+            Some(Value::Object(u)) => {
+                let Some(in_tok) = u.get("inputTokens") else {
+                    return false;
+                };
+                let Some(out_tok) = u.get("outputTokens") else {
+                    return false;
+                };
+                let Some(tot_tok) = u.get("totalTokens") else {
+                    return false;
+                };
+                if !is_non_negative_json_number(in_tok)
+                    || !is_non_negative_json_number(out_tok)
+                    || !is_non_negative_json_number(tot_tok)
+                {
+                    return false;
+                }
+                if let Some(cached) = u.get("cachedTokens") {
+                    if !is_non_negative_json_number(cached) {
+                        return false;
+                    }
+                }
+            }
+            Some(_) => return false,
+            None => {
+                if completeness != "unknown" {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+pub fn load_usage_ledger_inner(dir: &Path) -> Result<PersistedLoadResult, String> {
+    load_json_with_recovery_with_validator(
+        dir,
+        "usage.json",
+        is_valid_usage_ledger_json,
+        write_temp_and_replace,
+    )
+}
+
+pub fn save_usage_ledger_inner(dir: &Path, ledger_json: &str) -> Result<(), String> {
+    let clean = strip_utf8_bom(ledger_json);
+    validate_no_plaintext_keys(clean)?;
+    if !is_valid_usage_ledger_json(clean) {
+        return Err("Invalid usage ledger JSON object".to_string());
+    }
+    atomic_write_with_validated_backup(
+        &dir.join("usage.json"),
+        clean,
+        Some(is_valid_usage_ledger_json),
+    )
+}
+
 #[tauri::command]
 pub fn load_usage_ledger(app: AppHandle) -> Result<PersistedLoadResult, String> {
     let dir = app_data_path(&app)?;
-    load_json_with_recovery_inner(&dir, "usage.json", ExpectedJsonKind::Object)
+    load_usage_ledger_inner(&dir)
 }
 
 #[tauri::command]
 pub fn save_usage_ledger(app: AppHandle, ledger_json: String) -> Result<(), String> {
-    let clean = strip_utf8_bom(&ledger_json);
-    validate_no_plaintext_keys(clean)?;
-    if !is_valid_json_kind(clean, ExpectedJsonKind::Object) {
-        return Err("Invalid usage ledger JSON object".to_string());
-    }
-    atomic_write_with_backup(
-        &app_data_path(&app)?.join("usage.json"),
-        clean,
-        Some(ExpectedJsonKind::Object),
-    )
+    let dir = app_data_path(&app)?;
+    save_usage_ledger_inner(&dir, &ledger_json)
 }
 
 fn validate_dialog_extension(path: &Path, allowed_exts: &[&str]) -> Result<String, String> {
@@ -1181,6 +1330,44 @@ mod tests {
         assert!(q_path.is_file());
         assert_eq!(fs::read_to_string(&q_path).unwrap(), "<<<corrupt-primary>>>");
         assert!(!dir.join("sessions.json").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn m4b_usage_ledger_quarantines_malformed_schema_json_and_recovers_from_backup_or_missing() {
+        let dir = std::env::temp_dir().join(format!(
+            "central_hub_m4b_usage_{}_{}",
+            std::process::id(),
+            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        let valid_ledger = r#"{"version":1,"records":[{"id":"[\"t1\",\"main\",\"p1\"]","turnId":"t1","timestamp":"2026-12-12T00:00:00Z","profileId":"p1","executorKind":"openai-compatible","phase":"main","completeness":"complete","usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}]}"#;
+        let malformed_schema = r#"{"version":1,"records":[{"broken":true}]}"#;
+
+        // 1. Malformed schema primary + valid backup -> quarantined + restored from backup
+        fs::write(dir.join("usage.json"), malformed_schema).unwrap();
+        fs::write(dir.join("usage.json.bak"), valid_ledger).unwrap();
+        let rec = load_usage_ledger_inner(&dir).unwrap();
+        assert_eq!(rec.status, "recovered_from_backup");
+        assert_eq!(rec.raw.as_deref(), Some(valid_ledger));
+        assert!(PathBuf::from(rec.quarantined_path.unwrap()).is_file());
+        assert_eq!(fs::read_to_string(dir.join("usage.json")).unwrap(), valid_ledger);
+
+        // 2. Malformed schema primary + no valid backup -> quarantined, retry returns missing (no infinite loop)
+        fs::remove_file(dir.join("usage.json.bak")).unwrap();
+        fs::write(dir.join("usage.json"), r#"{"version":99,"records":[]}"#).unwrap();
+        let rec2 = load_usage_ledger_inner(&dir).unwrap();
+        assert_eq!(rec2.status, "quarantined_corrupt");
+        assert!(rec2.raw.is_none());
+        assert!(!dir.join("usage.json").exists());
+        assert_eq!(load_usage_ledger_inner(&dir).unwrap().status, "missing");
+
+        // 3. save_usage_ledger_inner rejects malformed schema and preserves valid backup
+        assert!(save_usage_ledger_inner(&dir, malformed_schema).is_err());
+        save_usage_ledger_inner(&dir, valid_ledger).unwrap();
+        assert_eq!(load_usage_ledger_inner(&dir).unwrap().status, "ok");
 
         let _ = fs::remove_dir_all(&dir);
     }

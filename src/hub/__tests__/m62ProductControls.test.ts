@@ -4,7 +4,7 @@ import { createAisBudgetScope } from "../../ais/timeBudget";
 import { PRESETS } from "../../ui/providerPresets";
 import { DEFAULT_APP_SETTINGS,normalizeAppSettings,normalizeChatSessions } from "../persistence";
 import type { ProviderProfile } from "../types";
-import { assertLocalBudget,budgetStatus,cycleStart,DEFAULT_LOCAL_BUDGET,EMPTY_LEDGER,parseUsageLedger,upsertUsage,usageRecordId,type UsageRecord } from "../usageLedger";
+import { assertLocalBudget,budgetStatus,cycleStart,DEFAULT_LOCAL_BUDGET,EMPTY_LEDGER,parseUsageLedger,resolveLoadedUsageLedger,upsertUsage,usageRecordId,type UsageLedger,type UsageRecord } from "../usageLedger";
 
 const p = { ...DEFAULT_APP_SETTINGS.profiles[0], id: "test:m62:profile", secretRef: "" };
 const answer = (text = "answer", n = 10): ModelResponse => ({ text, model: "fixture", usage: { inputTokens: n, outputTokens: 0, totalTokens: n } });
@@ -57,6 +57,55 @@ describe("M6.2 ledger and local budgets", () => {
     const ledger = upsertUsage(EMPTY_LEDGER, [record(80)]);
     const profile = { ...p, localBudget: { ...DEFAULT_LOCAL_BUDGET, cycle: "manual" as const, manualResetAt: new Date(Date.now() + 1000).toISOString() } };
     expect(budgetStatus(profile, ledger).knownUsed).toBe(0); expect(ledger.records).toHaveLength(1);
+  });
+  it("M4b-A/B: recovers from status=ok with malformed ledger schema, marks incomplete history, and persists subsequent usage", () => {
+    const nowIso = "2026-12-12T10:00:00.000Z";
+    const resolved = resolveLoadedUsageLedger({
+      envelope: { status: "ok", raw: JSON.stringify({ version: 1, records: [{ broken: true }] }) },
+      inMemoryLedger: EMPTY_LEDGER,
+      nowIso,
+    });
+    expect(resolved.ready).toBe(true);
+    expect(resolved.recovered).toBe(true);
+    expect(resolved.shouldPersist).toBe(true);
+    expect(resolved.recoveryReason).toBeTruthy();
+    expect(resolved.ledger.incompleteBefore).toBe(nowIso);
+    expect(resolved.ledger.records).toEqual([]);
+
+    const afterTurn = upsertUsage(resolved.ledger, [record(40)]);
+    const reloaded = resolveLoadedUsageLedger({
+      envelope: { status: "ok", raw: JSON.stringify(afterTurn) },
+      inMemoryLedger: EMPTY_LEDGER,
+      nowIso: "2026-12-12T10:05:00.000Z",
+    });
+    expect(reloaded.ready).toBe(true);
+    expect(reloaded.recovered).toBe(false);
+    expect(reloaded.shouldPersist).toBe(false);
+    expect(reloaded.ledger.records).toHaveLength(1);
+    expect(reloaded.ledger.incompleteBefore).toBe(nowIso);
+  });
+  it("M4b-C/D: early in-memory records before ledger load trigger persistence while clean valid loads do not", () => {
+    const earlyRecord = record(25);
+    const inMem: UsageLedger = upsertUsage(EMPTY_LEDGER, [earlyRecord]);
+    const withEarly = resolveLoadedUsageLedger({
+      envelope: { status: "ok", raw: JSON.stringify(EMPTY_LEDGER) },
+      inMemoryLedger: inMem,
+    });
+    expect(withEarly.ready).toBe(true);
+    expect(withEarly.recovered).toBe(false);
+    expect(withEarly.shouldPersist).toBe(true);
+    expect(withEarly.ledger.records).toEqual([earlyRecord]);
+    expect(withEarly.ledger.incompleteBefore).toBeUndefined();
+
+    const cleanLoad = resolveLoadedUsageLedger({
+      envelope: { status: "ok", raw: JSON.stringify(withEarly.ledger) },
+      inMemoryLedger: EMPTY_LEDGER,
+    });
+    expect(cleanLoad.ready).toBe(true);
+    expect(cleanLoad.recovered).toBe(false);
+    expect(cleanLoad.shouldPersist).toBe(false);
+    expect(cleanLoad.ledger.incompleteBefore).toBeUndefined();
+    expect(cleanLoad.ledger.records).toEqual([earlyRecord]);
   });
 });
 

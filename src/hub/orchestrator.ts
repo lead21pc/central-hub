@@ -10,7 +10,7 @@ import type { AisSettings, AisTransport, EvidencePacket, FallbackRecord, Fallbac
 import { cleanPageContent, extractReadableText } from "../ais/htmlAndChunk";
 import { createAisBudgetScope } from "../ais/timeBudget";
 import { runWithCliFallback } from "../adapters/fallback";
-import { ExecutionError, getExecutorCapabilities, isUserCancelledError, normalizeCancellationOrExecutionError, UserCancelledError, type ModelAdapter, type ModelMessage } from "../adapters/types";
+import { classifyExecutionError, ExecutionError, getExecutorCapabilities, isUserCancelledError, normalizeCancellationOrExecutionError, UserCancelledError, type ModelAdapter, type ModelMessage } from "../adapters/types";
 
 export const DEFAULT_AIS_SETTINGS: AisSettings = {
   timeBudgetSecs: null, braveSecretRef: "ais:brave",
@@ -18,6 +18,7 @@ export const DEFAULT_AIS_SETTINGS: AisSettings = {
 export const DEFAULT_FALLBACK_SETTINGS: FallbackSettings = { enabled: true, apiProfileId: null };
 // External action limits are separate from evaluation rounds and JSON repairs.
 export const INFORMATION_LIMITS = { turnActions: 12, needActions: 6, retries: 2, repairs: 1 } as const;
+export const RETRY_BACKOFF_MS = [500, 1500] as const;
 export interface RunTurnInput {
   turnId?: string; userText: string; history: HistoryMessage[]; historyContext?: HistoryContextPolicy;
   mainAdapter: ModelAdapter;
@@ -29,8 +30,32 @@ export interface RunTurnInput {
   onAisActivity?: (startedAt: number | null) => void;
 }
 export interface RunTurnResult { answer: string; trace: CurrentTurnTrace }
-function technicalRetry(error: unknown): boolean {
+function isRetryableModelError(error: unknown): boolean {
+  if (isUserCancelledError(error)) return false;
+  if (error instanceof ExecutionError && error.executionState === "execution_unknown") return false;
+  const msg = error instanceof Error ? error.message : String(error);
+  if (/\b(408|502|503|504)\b/.test(msg)) return true;
+  if (classifyExecutionError(error) === "execution_unknown") return false;
+  if (/timed?\s*out|timeout|quá thời gian/i.test(msg)) return false;
+  return /network|fetch failed/i.test(msg);
+}
+function isRetryableInformationError(error: unknown): boolean {
   return !isUserCancelledError(error) && /\b(408|429|502|503|504)\b|network|connection reset|fetch failed|timeout|timed out/i.test(error instanceof Error ? error.message : String(error));
+}
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new UserCancelledError("execution_unknown"));
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new UserCancelledError("execution_unknown"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 function isDependencyUnsatisfiable(depId: string, allTasks: readonly Task[], seen = new Set<string>()): boolean {
   if (seen.has(depId)) return false;
@@ -121,7 +146,9 @@ export async function runCentralHubTurn(input: RunTurnInput): Promise<RunTurnRes
           return await execute(attempt, () => coverage.adapter(adapter, "main", turnId).complete({ turnId, instructions: `${APPLICATION_CONTEXT}\n\n${instructions}`, messages, jsonMode: true,
             ...(getExecutorCapabilities(adapter.profile).supportsJsonSchema ? { jsonSchema: initial ? INITIAL_PROPOSAL_SCHEMA : RESEARCH_PROPOSAL_SCHEMA } : {}), signal: input.signal }));
         } catch (error) {
-          if (input.signal?.aborted || !technicalRetry(error) || retry >= INFORMATION_LIMITS.retries) throw error;
+          if (input.signal?.aborted || !isRetryableModelError(error) || retry >= INFORMATION_LIMITS.retries) throw error;
+          const delayMs = RETRY_BACKOFF_MS[retry] ?? RETRY_BACKOFF_MS[RETRY_BACKOFF_MS.length - 1];
+          await sleepAbortable(delayMs, input.signal);
         }
       }
     };
@@ -236,9 +263,24 @@ export async function runCentralHubTurn(input: RunTurnInput): Promise<RunTurnRes
       } catch (error) {
         checkCancel(); if (isUserCancelledError(error) && !budget.expired) throw error;
         attempt.state = "failed"; attempt.error = error instanceof Error ? error.message : String(error);
-        if (budget.expired || retry >= INFORMATION_LIMITS.retries || !technicalRetry(error)) {
+        if (budget.expired || retry >= INFORMATION_LIMITS.retries || !isRetryableInformationError(error)) {
           if (budget.expired) block(task, need.id, "Research time limit reached.");
           return; // Another target may still reduce this need. Never reset independent evidence.
+        }
+        if (actionCount >= INFORMATION_LIMITS.turnActions || (needCounts.get(need.id) ?? 0) >= INFORMATION_LIMITS.needActions) {
+          block(task, need.id, "Information action budget exhausted.");
+          return;
+        }
+        const delayMs = RETRY_BACKOFF_MS[retry] ?? RETRY_BACKOFF_MS[RETRY_BACKOFF_MS.length - 1];
+        try {
+          await sleepAbortable(delayMs, budget.signal);
+        } catch (sleepErr) {
+          checkCancel();
+          if (budget.expired) {
+            block(task, need.id, "Research time limit reached.");
+            return;
+          }
+          throw sleepErr;
         }
       }
     }

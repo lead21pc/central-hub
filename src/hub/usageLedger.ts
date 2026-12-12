@@ -74,6 +74,60 @@ export function parseUsageLedger(raw: string | null | undefined): UsageLedger {
   return { ...upsertUsage(EMPTY_LEDGER, records), ...(obj.incompleteBefore ? { incompleteBefore: obj.incompleteBefore } : {}) };
 }
 
+export interface UsageLedgerLoadResolution {
+  ledger: UsageLedger;
+  ready: boolean;
+  recovered: boolean;
+  shouldPersist: boolean;
+  recoveryReason: string | null;
+}
+
+const RECOVERED_ENVELOPE_STATUSES = new Set([
+  "quarantined_corrupt",
+  "recovered_from_backup",
+  "recovered_in_memory_restore_failed",
+]);
+
+export function resolveLoadedUsageLedger(params: {
+  envelope: { status: string; raw?: string | null; detail?: string | null };
+  inMemoryLedger: UsageLedger;
+  nowIso?: string;
+}): UsageLedgerLoadResolution {
+  const nowIso = params.nowIso ?? new Date().toISOString();
+  const envelopeRecovered = RECOVERED_ENVELOPE_STATUSES.has(params.envelope.status);
+  const hadInMemoryRecords = params.inMemoryLedger.records.length > 0;
+
+  let base: UsageLedger;
+  let recovered = envelopeRecovered;
+  let recoveryReason: string | null = null;
+  try {
+    base = parseUsageLedger(params.envelope.raw);
+  } catch (err) {
+    base = { version: 1, records: [], incompleteBefore: nowIso };
+    recovered = true;
+    recoveryReason = err instanceof Error ? err.message : String(err);
+  }
+
+  const next = upsertUsage(base, params.inMemoryLedger.records);
+  if (
+    params.inMemoryLedger.incompleteBefore &&
+    (!next.incompleteBefore || next.incompleteBefore < params.inMemoryLedger.incompleteBefore)
+  ) {
+    next.incompleteBefore = params.inMemoryLedger.incompleteBefore;
+  }
+  if (recovered) {
+    next.incompleteBefore = nowIso;
+  }
+
+  return {
+    ledger: next,
+    ready: true,
+    recovered,
+    shouldPersist: recovered || hadInMemoryRecords,
+    recoveryReason,
+  };
+}
+
 export function aggregateUsage(records: readonly UsageRecord[], gap = false) {
   const known = records.filter((r) => r.usage !== undefined);
   const completeness: UsageCompleteness = !gap && records.every((r) => r.completeness === "complete") ? "complete"

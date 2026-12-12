@@ -39,6 +39,7 @@ fn is_cancelled(rx: &Option<watch::Receiver<bool>>) -> bool {
 
 const MAX_SAFE_FETCH_BYTES: usize = 2 * 1024 * 1024; // 2 MB cap
 const MAX_SAFE_REDIRECTS: usize = 5;
+const MAX_STREAM_LINE_BYTES: usize = 4 * 1024 * 1024; // 4 MiB buffered line cap
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -318,7 +319,14 @@ where
     }
 
     let mut stream = resp.bytes_stream();
-    let mut buffer = String::new();
+    let mut buffer: Vec<u8> = Vec::new();
+
+    fn strip_trailing_cr(mut bytes: &[u8]) -> &[u8] {
+        while let Some(rest) = bytes.strip_suffix(b"\r") {
+            bytes = rest;
+        }
+        bytes
+    }
 
     loop {
         let next_chunk = tokio::select! {
@@ -337,23 +345,47 @@ where
 
         let chunk = chunk_res
             .map_err(|e| sanitize_error_text(&format!("Could not receive stream data: {e}"), &secrets))?;
-        let text = String::from_utf8_lossy(&chunk);
-        buffer.push_str(&text);
+        let mut slice = chunk.as_ref();
 
-        while let Some(idx) = buffer.find('\n') {
+        while let Some(nl_pos) = slice.iter().position(|&b| b == b'\n') {
             if is_cancelled(&cancel_rx) {
                 return Err(format_post_dispatch_cancel(
                     "Stopped the HTTP stream by user request; the provider may continue processing.",
                 ));
             }
-            let line = buffer[..idx].trim_end_matches('\r').to_string();
-            buffer.drain(..=idx);
+            let seg = &slice[..nl_pos];
+            if buffer.len().saturating_add(seg.len()) > MAX_STREAM_LINE_BYTES {
+                return Err(format!(
+                    "HTTP stream line exceeded maximum buffered size ({MAX_STREAM_LINE_BYTES} bytes)."
+                ));
+            }
+            let line = if buffer.is_empty() {
+                String::from_utf8_lossy(strip_trailing_cr(seg)).into_owned()
+            } else {
+                buffer.extend_from_slice(seg);
+                let decoded = String::from_utf8_lossy(strip_trailing_cr(&buffer)).into_owned();
+                buffer.clear();
+                decoded
+            };
             on_line(line);
+            slice = &slice[nl_pos + 1..];
+        }
+
+        if !slice.is_empty() {
+            if buffer.len().saturating_add(slice.len()) > MAX_STREAM_LINE_BYTES {
+                return Err(format!(
+                    "HTTP stream line exceeded maximum buffered size ({MAX_STREAM_LINE_BYTES} bytes)."
+                ));
+            }
+            buffer.extend_from_slice(slice);
         }
     }
 
-    if !buffer.trim().is_empty() && !is_cancelled(&cancel_rx) {
-        on_line(buffer.trim_end_matches('\r').to_string());
+    if !buffer.is_empty() && !is_cancelled(&cancel_rx) {
+        let decoded = String::from_utf8_lossy(strip_trailing_cr(&buffer));
+        if !decoded.trim().is_empty() {
+            on_line(decoded.into_owned());
+        }
     }
 
     Ok(HttpJsonResponse {
@@ -1946,5 +1978,105 @@ mod tests {
         assert!(res_cap.truncated);
         assert_eq!(res_cap.body.len(), MAX_SAFE_FETCH_BYTES);
         let _ = cap_srv.await;
+    }
+
+    async fn run_split_stream_fixture(parts: Vec<Vec<u8>>) -> Result<Vec<String>, String> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let _ = sock.set_nodelay(true);
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let header = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                let _ = sock.write_all(header).await;
+                let _ = sock.flush().await;
+                for part in parts {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    if sock.write_all(&part).await.is_err() {
+                        break;
+                    }
+                    let _ = sock.flush().await;
+                }
+            }
+        });
+
+        let url = reqwest::Url::parse(&format!("http://{addr}/v1/chat/completions")).unwrap();
+        let headers = build_headers_with_secret(None, None).unwrap();
+        let mut lines = Vec::new();
+        let res = execute_stream_request_inner(
+            url,
+            reqwest::Method::POST,
+            headers,
+            Some(r#"{"stream":true}"#.to_string()),
+            Duration::from_secs(10),
+            None,
+            None,
+            |line| lines.push(line),
+        )
+        .await;
+
+        server.abort();
+        res.map(|_| lines)
+    }
+
+    #[tokio::test]
+    async fn h3_a_preserves_split_3byte_vietnamese_utf8_across_chunks() {
+        // "Tiếng Việt\n" split inside 'ệ' (0xE1 0xBB 0x87)
+        let full = "Tiếng Việt\n".as_bytes().to_vec();
+        let split_at = full.windows(3).position(|w| w == "ệ".as_bytes()).unwrap() + 1;
+        let lines = run_split_stream_fixture(vec![
+            full[..split_at].to_vec(),
+            full[split_at..].to_vec(),
+        ])
+        .await
+        .unwrap();
+
+        assert_eq!(lines, vec!["Tiếng Việt".to_string()]);
+        assert!(!lines[0].contains('\u{FFFD}'));
+    }
+
+    #[tokio::test]
+    async fn h3_b_preserves_split_4byte_emoji_across_chunks() {
+        // "Hello 🚀!\n" split across 3 chunks inside '🚀' (0xF0 0x9F 0x9A 0x80)
+        let full = "Hello 🚀!\n".as_bytes().to_vec();
+        let pos = full.windows(4).position(|w| w == "🚀".as_bytes()).unwrap();
+        let lines = run_split_stream_fixture(vec![
+            full[..pos + 1].to_vec(),
+            full[pos + 1..pos + 3].to_vec(),
+            full[pos + 3..].to_vec(),
+        ])
+        .await
+        .unwrap();
+
+        assert_eq!(lines, vec!["Hello 🚀!".to_string()]);
+        assert!(!lines[0].contains('\u{FFFD}'));
+    }
+
+    #[tokio::test]
+    async fn h3_c_preserves_sse_json_split_at_multibyte_boundary() {
+        let line = "data: {\"choices\":[{\"delta\":{\"content\":\"Xin chào ệ 🚀\"}}]}\n";
+        let bytes = line.as_bytes().to_vec();
+        let split_at = bytes.windows(3).position(|w| w == "ệ".as_bytes()).unwrap() + 2;
+        let lines = run_split_stream_fixture(vec![
+            bytes[..split_at].to_vec(),
+            bytes[split_at..].to_vec(),
+        ])
+        .await
+        .unwrap();
+
+        assert_eq!(lines.len(), 1);
+        assert!(!lines[0].contains('\u{FFFD}'));
+        let payload = lines[0].strip_prefix("data: ").unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(payload).unwrap();
+        assert_eq!(parsed["choices"][0]["delta"]["content"], "Xin chào ệ 🚀");
+    }
+
+    #[tokio::test]
+    async fn h3_d_rejects_unbounded_stream_line_without_newline() {
+        let oversized = vec![b'A'; MAX_STREAM_LINE_BYTES + 8192];
+        let err = run_split_stream_fixture(vec![oversized]).await.unwrap_err();
+        assert!(err.contains("maximum buffered size") || err.contains("stream line"));
     }
 }

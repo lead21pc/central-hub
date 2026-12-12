@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import type { TokenUsage } from "../adapters/types";
 import type { AisReadLevel } from "../ais/types";
 import { isCurrentTurnTrace, type CurrentTurnTrace, type TurnTrace } from "../hub/types";
+import { validateExternalUrl } from "../hub/chatInteraction";
 import {
   buildTraceDetailModel,
   buildLegacyTraceDetailModel,
@@ -14,6 +15,38 @@ import {
 
 interface Props {
   trace: TurnTrace;
+  onOpenExternalLink?: (rawHref: string) => void;
+}
+
+export function TraceSourceLink({
+  url,
+  label,
+  onOpenExternalLink,
+}: {
+  url: string;
+  label: string;
+  onOpenExternalLink?: (rawHref: string) => void;
+}) {
+  const safeCheck = validateExternalUrl(url);
+  if (!safeCheck.ok) {
+    return (
+      <span className="trace-unsafe-link" title={safeCheck.error}>
+        {label}
+      </span>
+    );
+  }
+  return (
+    <a
+      href={safeCheck.url}
+      rel="noopener noreferrer"
+      onClick={(e) => {
+        e.preventDefault();
+        onOpenExternalLink?.(safeCheck.url);
+      }}
+    >
+      {label}
+    </a>
+  );
 }
 
 function formatUsage(u?: TokenUsage): string {
@@ -57,7 +90,7 @@ function readLevelLabel(level: AisReadLevel): string {
   }
 }
 
-export function TracePanel({ trace }: Props) {
+export function TracePanel({ trace, onOpenExternalLink }: Props) {
   const { t, owned } = useUiText();
   const [open, setOpen] = useState(false);
   const summary = buildTraceSummary(trace);
@@ -202,7 +235,7 @@ export function TracePanel({ trace }: Props) {
             </div>
           </details>
 
-          <TraceContent trace={trace} />
+          <TraceContent trace={trace} onOpenExternalLink={onOpenExternalLink} />
 
         </div>
       )}
@@ -210,7 +243,13 @@ export function TracePanel({ trace }: Props) {
   );
 }
 
-export function CurrentTraceView({ trace }: { trace: CurrentTurnTrace }) {
+export function CurrentTraceView({
+  trace,
+  onOpenExternalLink,
+}: {
+  trace: CurrentTurnTrace;
+  onOpenExternalLink?: (rawHref: string) => void;
+}) {
   const { t, owned } = useUiText();
   const detail = buildTraceDetailModel(trace);
   return <div data-trace-kind="current">
@@ -238,7 +277,11 @@ export function CurrentTraceView({ trace }: { trace: CurrentTurnTrace }) {
       <div className="trace-section-body">
         {trace.ais.queries.map((query, i) => <div key={i}>{query}</div>)}
         {detail.ais.observedSources.map((source) => <div key={source.index}>
-          <a href={source.url} target="_blank" rel="noreferrer">{source.title || source.url}</a>
+          <TraceSourceLink
+            url={source.url}
+            label={source.title || source.url}
+            onOpenExternalLink={onOpenExternalLink}
+          />
           {" · "}{owned(readLevelLabel(source.readLevel))}
           {source.snippet && <div>{source.snippet}</div>}
           {source.error && <div>{source.error}</div>}
@@ -246,7 +289,11 @@ export function CurrentTraceView({ trace }: { trace: CurrentTurnTrace }) {
         {detail.ais.actualReads !== null && <div>
           <strong>{t("Nguồn thực sự đọc (")}{detail.ais.actualReadCount}):</strong>
           {detail.ais.actualReads.map((source) => <div key={source.index}>
-            <a href={source.url} target="_blank" rel="noreferrer">{source.title || source.url}</a>
+            <TraceSourceLink
+              url={source.url}
+              label={source.title || source.url}
+              onOpenExternalLink={onOpenExternalLink}
+            />
           </div>)}
         </div>}
         {trace.ais.supportedFindings.map((finding, i) => <div key={i}>{finding}</div>)}
@@ -474,6 +521,10 @@ export function LegacyTraceView({ trace }: { trace: import("../hub/legacyTrace")
   </div>;
 }
 
-export function TraceContent({ trace }: Props) {
-  return isCurrentTurnTrace(trace) ? <CurrentTraceView trace={trace} /> : <LegacyTraceView trace={trace} />;
+export function TraceContent({ trace, onOpenExternalLink }: Props) {
+  return isCurrentTurnTrace(trace) ? (
+    <CurrentTraceView trace={trace} onOpenExternalLink={onOpenExternalLink} />
+  ) : (
+    <LegacyTraceView trace={trace} />
+  );
 }

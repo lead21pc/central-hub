@@ -1,7 +1,7 @@
 import { makeUiText, UiLanguageContext } from "./ui/i18n";
 import { AisTimer } from "./ui/AisTimer";
 import { UsagePanel } from "./ui/UsagePanel";
-import { assertLocalBudget, budgetStatus, EMPTY_LEDGER, parseUsageLedger, upsertUsage, type UsageLedger } from "./hub/usageLedger";
+import { assertLocalBudget, budgetStatus, EMPTY_LEDGER, resolveLoadedUsageLedger, upsertUsage, type UsageLedger } from "./hub/usageLedger";
 import { loadUsageLedgerEnvelope, saveUsageLedger } from "./bridge/tauriBridge";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -118,18 +118,21 @@ export function App() {
   const loadLedger = async () => {
     try {
       const loaded = await loadUsageLedgerEnvelope();
-      const recovered = ["quarantined_corrupt", "recovered_from_backup", "recovered_in_memory_restore_failed"].includes(loaded.status);
-      const next = upsertUsage(parseUsageLedger(loaded.raw), ledgerRef.current.records);
-      // A backup can omit the latest receipts. Persist a gap marker rather than
-      // presenting restored records as fully accounted history.
-      if (ledgerRef.current.incompleteBefore && (!next.incompleteBefore || next.incompleteBefore < ledgerRef.current.incompleteBefore)) {
-        next.incompleteBefore = ledgerRef.current.incompleteBefore;
-      }
-      if (recovered) next.incompleteBefore = new Date().toISOString();
-      ledgerRef.current = next; setLedger(next); ledgerReadyRef.current = true; setLedgerAvailable(true);
+      const resolved = resolveLoadedUsageLedger({
+        envelope: loaded,
+        inMemoryLedger: ledgerRef.current,
+      });
+      ledgerRef.current = resolved.ledger;
+      setLedger(resolved.ledger);
+      ledgerReadyRef.current = resolved.ready;
+      setLedgerAvailable(resolved.ready);
       setLedgerError(null);
-      if (recovered) await persistLedger();
-    } catch (error) { setLedgerError(String(error)); }
+      if (resolved.shouldPersist) {
+        await persistLedger();
+      }
+    } catch (error) {
+      setLedgerError(String(error));
+    }
   };
   useEffect(() => { void loadLedger(); }, []);
   useEffect(() => { document.documentElement.lang = settings.uiLanguage ?? "en"; }, [settings.uiLanguage]);
@@ -1067,7 +1070,12 @@ export function App() {
                     onOpenExternalLink={(href) => void handleOpenExternalLink(href)}
                     onCopyError={(err) => setLinkOpenError(t("Không thể sao chép mã: {0}", err))}
                   />
-                  {m.trace && <TracePanel trace={m.trace} />}
+                  {m.trace && (
+                    <TracePanel
+                      trace={m.trace}
+                      onOpenExternalLink={(href) => void handleOpenExternalLink(href)}
+                    />
+                  )}
 
                   {!m.error ? (
                     <div className="msg-actions msg-actions-assistant">

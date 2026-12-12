@@ -65,3 +65,81 @@ describe("M6.1A BUG-5 — component risk vs synchronous native-command fixture",
     }
   });
 });
+
+describe("M4a — PersistenceSaveTracker monotonic completion ordering", () => {
+  it("M4a-A: late success of older save A must not clear dirty/error state from newer failed save B (sessions & settings)", async () => {
+    const tracker = new PersistenceSaveTracker([], DEFAULT_APP_SETTINGS);
+
+    // Sessions: A starts -> B starts -> B fails -> A succeeds late
+    const a = [{ ...createNewSession(), title: "A" }];
+    const b = [{ ...a[0], title: "B" }];
+    let resolveA!: () => void;
+    let rejectB!: (err: Error) => void;
+    const pA = tracker.saveSessionsTracked(a, () => new Promise<void>((res) => { resolveA = res; }));
+    const pB = tracker.saveSessionsTracked(b, () => new Promise<void>((_res, rej) => { rejectB = rej; }));
+
+    rejectB(new Error("Disk full B"));
+    expect(await pB).toBe(false);
+    expect(tracker.state.hasUnpersistedChanges).toBe(true);
+    expect(tracker.state.errorMessage).toContain("Disk full B");
+
+    resolveA();
+    await pA;
+    expect(tracker.state.sessions).toEqual(b);
+    expect(tracker.state.hasUnpersistedChanges).toBe(true);
+    expect(tracker.state.errorMessage).toContain("Disk full B");
+
+    // Settings: S1 starts -> S2 starts -> S2 fails -> S1 succeeds late
+    const s1 = { ...DEFAULT_APP_SETTINGS, uiLanguage: "en" as const };
+    const s2 = { ...DEFAULT_APP_SETTINGS, uiLanguage: "vi" as const };
+    let resolveS1!: () => void;
+    let rejectS2!: (err: Error) => void;
+    const pS1 = tracker.saveSettingsTracked(s1, () => new Promise<void>((res) => { resolveS1 = res; }));
+    const pS2 = tracker.saveSettingsTracked(s2, () => new Promise<void>((_res, rej) => { rejectS2 = rej; }));
+
+    rejectS2(new Error("Settings write denied"));
+    expect(await pS2).toBe(false);
+    resolveS1();
+    await pS1;
+    expect(tracker.state.settings).toEqual(s2);
+    expect(tracker.state.hasUnpersistedChanges).toBe(true);
+    expect(tracker.state.errorMessage).toContain("Settings write denied");
+  });
+
+  it("M4a-B: newer successful save B clears dirty/error even when older save A fails before or after B", async () => {
+    const tracker = new PersistenceSaveTracker([], DEFAULT_APP_SETTINGS);
+    const a = [{ ...createNewSession(), title: "A" }];
+    const b = [{ ...a[0], title: "B" }];
+
+    // Sequential: A fails -> B succeeds
+    expect(await tracker.saveSessionsTracked(a, async () => { throw new Error("Transient failure A"); })).toBe(false);
+    expect(tracker.state.hasUnpersistedChanges).toBe(true);
+    expect(await tracker.saveSessionsTracked(b, async () => {})).toBe(true);
+    expect(tracker.state.hasUnpersistedChanges).toBe(false);
+    expect(tracker.state.errorMessage).toBeNull();
+
+    // Out-of-order: A starts -> B starts & succeeds -> A fails late
+    let rejectA!: (err: Error) => void;
+    let resolveB!: () => void;
+    const pA = tracker.saveSessionsTracked(a, () => new Promise<void>((_res, rej) => { rejectA = rej; }));
+    const pB = tracker.saveSessionsTracked(b, () => new Promise<void>((res) => { resolveB = res; }));
+    resolveB();
+    expect(await pB).toBe(true);
+    rejectA(new Error("Stale failure A"));
+    await pA;
+    expect(tracker.state.hasUnpersistedChanges).toBe(false);
+    expect(tracker.state.errorMessage).toBeNull();
+  });
+
+  it("M4a-C: normal sequential saves and retryPending succeed cleanly", async () => {
+    const tracker = new PersistenceSaveTracker([], DEFAULT_APP_SETTINGS);
+    const s1 = [{ ...createNewSession(), title: "One" }];
+    const cfg = { ...DEFAULT_APP_SETTINGS, uiLanguage: "vi" as const };
+    expect(await tracker.saveSessionsTracked(s1, async () => {})).toBe(true);
+    expect(await tracker.saveSettingsTracked(cfg, async () => {})).toBe(true);
+    expect(tracker.state.hasUnpersistedChanges).toBe(false);
+    expect(tracker.state.errorMessage).toBeNull();
+    expect(tracker.state.sessions).toEqual(s1);
+    expect(tracker.state.settings).toEqual(cfg);
+  });
+});
