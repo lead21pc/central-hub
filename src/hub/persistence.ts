@@ -1,14 +1,15 @@
 import { normalizeBudget } from "./usageLedger";
 import type { AisSettings, FallbackSettings } from "../ais/types";
 import { DEFAULT_AIS_SETTINGS, DEFAULT_FALLBACK_SETTINGS } from "./orchestrator";
-import type {
-  ApiMode,
-  AppSettings,
-  ChatMessage,
-  ChatSession,
-  ProviderKind,
-  ProviderProfile,
-  TurnTrace,
+import {
+  isCurrentTurnTrace,
+  type ApiMode,
+  type AppSettings,
+  type ChatMessage,
+  type ChatSession,
+  type ProviderKind,
+  type ProviderProfile,
+  type TurnTrace,
 } from "./types";
 
 export const DEFAULT_SESSION_TITLE = "New conversation";
@@ -605,6 +606,79 @@ function canonicalJson(val: unknown): string {
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(",")}}`;
 }
 
+function compactTraceForPersistence(trace: TurnTrace): TurnTrace {
+  if (!isCurrentTurnTrace(trace)) {
+    return trace;
+  }
+
+  let nextActualReads = trace.ais.actualReads;
+  let aisChanged = false;
+  if (
+    Array.isArray(trace.ais.actualReads) &&
+    trace.ais.actualReads.some((entry) => entry.content !== undefined)
+  ) {
+    nextActualReads = trace.ais.actualReads.map(({ content: _omitted, ...meta }) => meta);
+    aisChanged = true;
+  }
+
+  let nextAttempts = trace.informationAttempts;
+  let attemptsChanged = false;
+  if (
+    Array.isArray(trace.informationAttempts) &&
+    trace.informationAttempts.some(
+      (a) =>
+        a.action === "READ" &&
+        isPlainObject(a.observation) &&
+        typeof a.observation.body === "string"
+    )
+  ) {
+    attemptsChanged = true;
+    nextAttempts = trace.informationAttempts.map((a) => {
+      if (
+        a.action === "READ" &&
+        isPlainObject(a.observation) &&
+        typeof a.observation.body === "string"
+      ) {
+        const obs = a.observation;
+        const bodyText = obs.body as string;
+        return {
+          ...a,
+          observation: {
+            ...(typeof obs.finalUrl === "string" ? { finalUrl: obs.finalUrl } : {}),
+            ...(typeof obs.status === "number" ? { status: obs.status } : {}),
+            ...(typeof obs.contentType === "string" ? { contentType: obs.contentType } : {}),
+            ...(typeof obs.truncated === "boolean" ? { truncated: obs.truncated } : {}),
+            bodyBytes: new TextEncoder().encode(bodyText).byteLength,
+          },
+        };
+      }
+      return a;
+    });
+  }
+
+  if (!aisChanged && !attemptsChanged) {
+    return trace;
+  }
+
+  return {
+    ...trace,
+    ...(aisChanged ? { ais: { ...trace.ais, actualReads: nextActualReads } } : {}),
+    ...(attemptsChanged ? { informationAttempts: nextAttempts } : {}),
+  };
+}
+
+export function compactSessionForPersistence(session: ChatSession): ChatSession {
+  let changed = false;
+  const messages = session.messages.map((m) => {
+    if (!m.trace) return m;
+    const compactTrace = compactTraceForPersistence(m.trace);
+    if (compactTrace === m.trace) return m;
+    changed = true;
+    return { ...m, trace: compactTrace };
+  });
+  return changed ? { ...session, messages } : session;
+}
+
 function sanitizeSessionForExport(session: ChatSession): ChatSession {
   return {
     id: session.id,
@@ -618,7 +692,7 @@ function sanitizeSessionForExport(session: ChatSession): ChatSession {
       role: m.role,
       content: m.content,
       createdAt: m.createdAt,
-      ...(m.trace ? { trace: m.trace } : {}),
+      ...(m.trace ? { trace: compactTraceForPersistence(m.trace) } : {}),
       ...(m.error ? { error: m.error } : {}),
       ...(m.retryText ? { retryText: m.retryText } : {}),
       ...(m.executionState ? { executionState: m.executionState } : {}),

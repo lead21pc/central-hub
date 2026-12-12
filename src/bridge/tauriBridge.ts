@@ -6,6 +6,7 @@ import {
   UserCancelledError,
 } from "../adapters/types";
 import {
+  compactSessionForPersistence,
   normalizeAppSettings,
   normalizeChatSessions,
   stripUtf8Bom,
@@ -258,7 +259,9 @@ export async function loadSessions(): Promise<ChatSession[]> {
 }
 
 export async function saveSessions(sessions: ChatSession[]): Promise<void> {
-  await invoke<void>("save_sessions", { sessionsJson: JSON.stringify(sessions) });
+  await invoke<void>("save_sessions", {
+    sessionsJson: JSON.stringify(sessions.map(compactSessionForPersistence)),
+  });
 }
 
 export async function setSecret(secretRef: string, secretValue: string): Promise<void> {
