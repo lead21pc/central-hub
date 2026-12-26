@@ -344,7 +344,7 @@ export const EN = {
   "Đã bỏ qua {0} mục cuộc trò chuyện không hợp lệ khi nạp sessions.json.": "Skipped {0} invalid conversations while loading sessions.json.",
   "sessions.json bị hỏng khi đọc nội dung; ứng dụng đang dùng lịch sử sạch.": "sessions.json content was corrupt; starting with empty history.",
   "sessions.json bị hỏng và đã được cách ly; ứng dụng đang dùng lịch sử sạch.": "sessions.json was corrupt and quarantined; starting with empty history.",
-  "Không đọc được sessions.json ({0}); ứng dụng đang dùng lịch sử sạch.": "Could not read sessions.json ({0}); starting with empty history.",
+  "Không đọc được sessions.json ({0}). Tệp vẫn được giữ nguyên; hãy thử lại để nạp lịch sử.": "Could not read sessions.json ({0}). The file was left unchanged; retry to load your history.",
   "Tiêu đề cuộc trò chuyện không được để trống.": "Conversation title is required.",
   "Không tìm thấy cuộc trò chuyện cần đổi tên.": "Conversation to rename was not found.",
   "- Xuất lúc: {0}": "- Exported at: {0}",

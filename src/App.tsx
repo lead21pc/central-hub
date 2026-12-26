@@ -78,6 +78,7 @@ import {
   PersistenceSaveTracker,
   renameSessionInList,
   sortSessionsByUpdatedAtDesc,
+  UnreadHistoryGuard,
 } from "./hub/persistence";
 import type { AppSettings, ChatMessage, ChatSession, TurnPhase } from "./hub/types";
 import { MarkdownContent } from "./ui/MarkdownContent";
@@ -181,6 +182,20 @@ export function App() {
   const saveTrackerRef = useRef<PersistenceSaveTracker>(
     new PersistenceSaveTracker([], DEFAULT_APP_SETTINGS)
   );
+  const [historyGuard] = useState(
+    () =>
+      new UnreadHistoryGuard({
+        load: loadSessionsEnvelope,
+        save: saveSessions,
+        current: () => sessionsRef.current,
+        adopt: (merged) => {
+          sessionsRef.current = merged;
+          saveTrackerRef.current.adoptSessions(merged);
+          setSessions(merged);
+          setRecoveryNotices((prev) => prev.filter((n) => !n.startsWith("Could not read sessions.json")));
+        },
+      })
+  );
   const manuallyRenamedIdsRef = useRef<Set<string>>(new Set());
 
   const activeSession = useMemo(
@@ -254,7 +269,7 @@ export function App() {
   const commitSessionsState = async (nextSorted: ChatSession[]) => {
     sessionsRef.current = nextSorted;
     setSessions(nextSorted);
-    await saveTrackerRef.current.saveSessionsTracked(nextSorted, saveSessions);
+    await saveTrackerRef.current.saveSessionsTracked(nextSorted, historyGuard.write);
     setSaveError(saveTrackerRef.current.state.errorMessage);
   };
 
@@ -285,6 +300,7 @@ export function App() {
 
       settingsRef.current = loaded.settings;
       sessionsRef.current = loaded.sessions;
+      historyGuard.setUnread(loaded.sessionsUnread);
       saveTrackerRef.current.syncLoaded(
         loaded.sessions,
         loaded.settings,
@@ -446,7 +462,7 @@ export function App() {
     setRetryingSave(true);
     try {
       await saveTrackerRef.current.retryPending({
-        saveSessions,
+        saveSessions: historyGuard.write,
         saveSettings,
       });
       setSaveError(saveTrackerRef.current.state.errorMessage);

@@ -367,6 +367,8 @@ export interface InitialAppLoadResult {
     sessions: boolean;
     errorMessage: string | null;
   };
+  /** sessions.json exists or may exist but was never read, so it must not be overwritten blindly. */
+  sessionsUnread: boolean;
 }
 
 export async function loadInitialAppState(deps: {
@@ -487,9 +489,13 @@ export async function loadInitialAppState(deps: {
         ? sessionsSettled.reason.message
         : String(sessionsSettled.reason);
     sessions = [createNewSession(undefined, settings.uiLanguage ?? "en")];
-    recoveryNotices.push(
-      `Could not read sessions.json (${msg}); starting with empty history.`
-    );
+    const notice = `Could not read sessions.json (${msg}). The file was left unchanged; retry to load your history.`;
+    recoveryNotices.push(notice);
+    // Marking this dirty exposes the existing Retry action, which reads the file again and merges it.
+    unpersistedRestore.sessions = true;
+    unpersistedRestore.errorMessage = unpersistedRestore.errorMessage
+      ? `${unpersistedRestore.errorMessage} | ${notice}`
+      : notice;
   }
 
   return {
@@ -498,6 +504,56 @@ export async function loadInitialAppState(deps: {
     activeSessionId: sessions[0].id,
     recoveryNotices,
     unpersistedRestore,
+    sessionsUnread: sessionsSettled.status === "rejected",
+  };
+}
+
+/**
+ * Session writer that never replaces a sessions.json the app has not read. While the stored
+ * history is unread, a save first reads it and merges it with the in-memory sessions; if the
+ * read fails again the save fails too, leaving the file and its backup untouched.
+ */
+export class UnreadHistoryGuard {
+  private unread = true;
+
+  constructor(
+    private readonly deps: {
+      load: () => Promise<PersistedLoadEnvelope>;
+      save: (sessions: ChatSession[]) => Promise<void>;
+      current: () => ChatSession[];
+      adopt: (merged: ChatSession[]) => void;
+    }
+  ) {}
+
+  setUnread(unread: boolean): void {
+    this.unread = unread;
+  }
+
+  readonly write = async (next: ChatSession[]): Promise<void> => {
+    if (!this.unread) {
+      await this.deps.save(next);
+      return;
+    }
+    let stored: ChatSession[];
+    try {
+      const env = await this.deps.load();
+      stored = env.raw
+        ? normalizeChatSessions(JSON.parse(stripUtf8Bom(env.raw)) as unknown).sessions
+        : [];
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Could not read sessions.json (${msg}). The file was left unchanged; retry to load your history.`
+      );
+    }
+    // Another save may have merged while this one was reading.
+    if (this.unread) {
+      this.unread = false;
+      // Keeps both versions on an ID conflict, e.g. after importing an older backup meanwhile.
+      this.deps.adopt(mergeSessions(this.deps.current(), stored).sessions);
+    }
+    // `next` predates the merge, so write the merged state instead.
+    await this.deps.save(this.deps.current());
   };
 }
 
@@ -793,6 +849,14 @@ export function parseAndMergeImportedSessions(
     throw new Error("Backup contains no valid conversations.");
   }
 
+  const { sessions, summary } = mergeSessions(existingSessions, validIncoming);
+  return { sessions, summary: { ...summary, invalid } };
+}
+
+function mergeSessions(
+  existingSessions: readonly ChatSession[],
+  validIncoming: readonly ChatSession[]
+): { sessions: ChatSession[]; summary: Omit<ImportMergeSummary, "invalid"> } {
   const merged: ChatSession[] = existingSessions.map(sanitizeSessionForExport);
   const byId = new Map<string, ChatSession>(merged.map((s) => [s.id, s]));
 
@@ -837,7 +901,6 @@ export function parseAndMergeImportedSessions(
       imported,
       skipped,
       renamedCollision,
-      invalid,
     },
   };
 }
@@ -949,6 +1012,11 @@ export class PersistenceSaveTracker {
     const defaultMsg = initialDirty?.errorMessage ?? "Recovered backup data has not been saved to disk.";
     this.sessionsError = this.sessionsDirty ? defaultMsg : null;
     this.settingsError = this.settingsDirty ? defaultMsg : null;
+  }
+
+  /** Replace the sessions a pending save or retry refers to, without changing its dirty state. */
+  adoptSessions(sessions: ChatSession[]): void {
+    this.sessionsInMemory = sessions;
   }
 
   async saveSessionsTracked(

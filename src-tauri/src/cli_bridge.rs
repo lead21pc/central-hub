@@ -365,6 +365,16 @@ fn resolve_node_exe(shim_dir: &Path, search_dirs: &[PathBuf]) -> Option<PathBuf>
 }
 
 #[cfg(target_os = "windows")]
+fn is_windows_executable(path: &Path) -> bool {
+    use std::io::Read;
+    let mut magic = [0u8; 2];
+    fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut magic))
+        .is_ok()
+        && &magic == b"MZ"
+}
+
+#[cfg(target_os = "windows")]
 fn resolve_npm_shim_target(
     tool: &str,
     shim_dir: &Path,
@@ -430,11 +440,37 @@ fn resolve_npm_shim_target(
             None
         }
         "claude" => {
-            let js_entry = shim_dir
-                .join("node_modules")
-                .join("@anthropic-ai")
-                .join("claude-code")
-                .join("cli.js");
+            let scope_dir = shim_dir.join("node_modules").join("@anthropic-ai");
+            let package_dir = scope_dir.join("claude-code");
+
+            #[cfg(target_arch = "aarch64")]
+            let platform_pkg = "claude-code-win32-arm64";
+            #[cfg(not(target_arch = "aarch64"))]
+            let platform_pkg = "claude-code-win32-x64";
+
+            // The postinstall script copies the native binary over bin/claude.exe. When npm skips
+            // install scripts, that file stays a text placeholder and only the platform package
+            // holds the real executable.
+            let native_candidates = [
+                package_dir.join("bin").join("claude.exe"),
+                package_dir
+                    .join("node_modules")
+                    .join("@anthropic-ai")
+                    .join(platform_pkg)
+                    .join("claude.exe"),
+                scope_dir.join(platform_pkg).join("claude.exe"),
+            ];
+            for candidate in native_candidates {
+                if is_windows_executable(&candidate) {
+                    return Some(ResolvedCliLaunch {
+                        program: candidate,
+                        prefix_args: Vec::new(),
+                    });
+                }
+            }
+
+            // Older releases shipped a JavaScript entry point.
+            let js_entry = package_dir.join("cli.js");
             if js_entry.is_file() {
                 if let Some(node) = resolve_node_exe(shim_dir, search_dirs) {
                     return Some(ResolvedCliLaunch {
@@ -1744,6 +1780,50 @@ Write-Output 'isolated-no-console'
 
         let launch = resolve_cli_launch_in_dirs("codex", &[temp.path().to_path_buf()]).unwrap();
         assert_eq!(launch.program, native_exe);
+        assert!(launch.prefix_args.is_empty());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn resolves_claude_native_exe_behind_npm_shim_layout() {
+        #[cfg(target_arch = "aarch64")]
+        let platform_pkg = "claude-code-win32-arm64";
+        #[cfg(not(target_arch = "aarch64"))]
+        let platform_pkg = "claude-code-win32-x64";
+
+        let temp = TempDirGuard::create("claude-native-shim").unwrap();
+        let dirs = [temp.path().to_path_buf()];
+        fs::write(temp.path().join("claude.cmd"), "@echo off\r\n").unwrap();
+        let scope = temp.path().join("node_modules").join("@anthropic-ai");
+        let package = scope.join("claude-code");
+        let write_exe = |path: &Path, content: &[u8]| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        };
+
+        // Install scripts skipped: bin/claude.exe is only a text placeholder.
+        let bin_exe = package.join("bin").join("claude.exe");
+        write_exe(&bin_exe, b"echo \"Error: claude native binary not installed.\" >&2\n");
+        assert!(resolve_cli_launch_in_dirs("claude", &dirs).is_err());
+
+        let sibling_exe = scope.join(platform_pkg).join("claude.exe");
+        write_exe(&sibling_exe, b"MZ");
+        let launch = resolve_cli_launch_in_dirs("claude", &dirs).unwrap();
+        assert_eq!(launch.program, sibling_exe);
+
+        let nested_exe = package
+            .join("node_modules")
+            .join("@anthropic-ai")
+            .join(platform_pkg)
+            .join("claude.exe");
+        write_exe(&nested_exe, b"MZ");
+        let launch = resolve_cli_launch_in_dirs("claude", &dirs).unwrap();
+        assert_eq!(launch.program, nested_exe);
+
+        // Normal install: postinstall replaced the placeholder with the real binary.
+        write_exe(&bin_exe, b"MZ");
+        let launch = resolve_cli_launch_in_dirs("claude", &dirs).unwrap();
+        assert_eq!(launch.program, bin_exe);
         assert!(launch.prefix_args.is_empty());
     }
 
