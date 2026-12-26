@@ -91,7 +91,7 @@ The [testing guide](docs/testing.md) describes opt-in variables, costs, and acce
 
 Usage is a local observation, not a provider bill or quota; missing data is marked. Budgets and timers cannot guarantee that a service stops billing after submission. English is the canonical language for public documentation and the default product surface. The Vietnamese interface remains available. User content, source text, stored history, and external provider diagnostics retain their original language. Compatibility with every provider and desktop behavior on every Windows version have not been verified.
 
-The Windows workflow in `.github/workflows/ci.yml` expects this source package at a repository root. GitHub does not automatically run a workflow nested within the parent repository. It tests and builds without real providers and does not publish binaries. Execution on GitHub Actions has not been verified.
+The Windows workflow in `.github/workflows/ci.yml` expects this source package at a repository root. GitHub does not automatically run a workflow nested within the parent repository. It tests and builds without real providers and does not publish binaries. `.github/workflows/windows-exe.yml` builds the unsigned Windows executable for version tags or on request and keeps it as a workflow artifact.
 
 ## License and icon
 

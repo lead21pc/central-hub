@@ -1,0 +1,62 @@
+name: Windows executable
+
+# Builds the unsigned executable and keeps it as a workflow artifact. It does not publish anything.
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths: ['.github/workflows/windows-exe.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.7.0'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '11.3.0'
+          run_install: false
+      - name: Install Rust MSVC toolchain
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default 1.100.0
+      - name: Install locked frontend dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build executable
+        run: pnpm desktop:release -- --locked
+      - name: Check startup and single instance
+        run: |
+          $exe = 'src-tauri/target/release/central-hub-app.exe'
+          $first = Start-Process $exe -PassThru
+          Start-Sleep -Seconds 15
+          if ($first.HasExited) { throw "The app exited at startup with code $($first.ExitCode)." }
+          $second = Start-Process $exe -PassThru
+          if (-not $second.WaitForExit(15000)) { throw 'A second launch kept running.' }
+          if ($first.HasExited) { throw 'The first window closed after a second launch.' }
+          Stop-Process -Id $first.Id
+      - name: Collect files
+        id: files
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item src-tauri/target/release/central-hub-app.exe, LICENSE out
+          $exe = Get-Item out/central-hub-app.exe
+          "Version: $($exe.VersionInfo.ProductVersion), size: $($exe.Length), SHA-256: $((Get-FileHash $exe).Hash)"
+          "name=central-hub-v$version-windows-x64" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.files.outputs.name }}
+          path: out/
+          if-no-files-found: error
