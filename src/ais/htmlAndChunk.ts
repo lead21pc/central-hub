@@ -141,6 +141,11 @@ export function extractReadableText(html: string): string {
  * CSV rows and JSON lines are data, and dropping them silently corrupts the evidence.
  */
 export function cleanPageContent(rawText: string): string {
+  return cleanPage(rawText).text;
+}
+
+/** Same as cleanPageContent, also reporting the length before the cut so callers can flag it. */
+export function cleanPage(rawText: string): { text: string; fullLength: number } {
   const cleaned: string[] = [];
 
   for (const line of rawText.replace(/\u00a0/g, " ").split(/\r?\n/)) {
@@ -157,5 +162,6 @@ export function cleanPageContent(rawText: string): string {
     cleaned.push(para);
   }
 
-  return cleaned.join("\n\n").slice(0, MAX_CLEAN_PAGE_CHARS).trimEnd();
+  const full = cleaned.join("\n\n");
+  return { text: full.slice(0, MAX_CLEAN_PAGE_CHARS).trimEnd(), fullLength: full.length };
 }

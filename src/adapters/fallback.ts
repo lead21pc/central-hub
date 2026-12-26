@@ -36,7 +36,9 @@ const QUOTA_OR_RATE_LIMIT_PATTERNS: RegExp[] = [
   /5[\s-]?hour/i,
   /too many requests/i,
   /try again in \d+/i,
-  /hit your limit/i,
+  // Claude CLI: "hit your limit", "hit your session limit", "hit your monthly spend limit", ...
+  /hit your (?:[\w'-]+ ){0,4}limit/i,
+  /out of (?:extra )?usage\b/i,
   /resets?\s+(?:at|in)\s+\d+/i,
 ];
 

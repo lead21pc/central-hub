@@ -291,7 +291,21 @@ export function normalizeChatMessage(raw: unknown): ChatMessage | null {
   return msg;
 }
 
-export function normalizeChatSession(raw: unknown): ChatSession | null {
+/** Rebuild an unusable ID or timestamp; the text itself must be intact. */
+function repairChatMessage(raw: unknown, id: string, createdAt: string): ChatMessage | null {
+  if (!isPlainObject(raw)) return null;
+  return normalizeChatMessage({
+    ...raw,
+    id: typeof raw.id === "string" && raw.id.trim() ? raw.id : id,
+    createdAt: isUsableTimestamp(raw.createdAt) ? raw.createdAt : createdAt,
+  });
+}
+
+/** Without `salvage` one unusable message rejects the session; with it, only that message is lost. */
+export function normalizeChatSession(
+  raw: unknown,
+  salvage?: { droppedMessages: number }
+): ChatSession | null {
   if (!isPlainObject(raw)) return null;
   if (typeof raw.id !== "string" || !raw.id.trim()) return null;
   if (typeof raw.title !== "string") return null;
@@ -299,8 +313,19 @@ export function normalizeChatSession(raw: unknown): ChatSession | null {
   if (!Array.isArray(raw.messages)) return null;
 
   const normalizedMessages: ChatMessage[] = [];
-  for (const m of raw.messages) {
-    const nm = normalizeChatMessage(m);
+  for (const [index, m] of raw.messages.entries()) {
+    let nm = normalizeChatMessage(m);
+    if (!nm && salvage) {
+      nm = repairChatMessage(
+        m,
+        `${raw.id.trim()}_recovered_${index}`,
+        normalizedMessages.at(-1)?.createdAt ?? raw.createdAt
+      );
+      if (!nm) {
+        salvage.droppedMessages += 1;
+        continue;
+      }
+    }
     if (!nm) return null;
     normalizedMessages.push(nm);
   }
@@ -333,16 +358,18 @@ export function sortSessionsByUpdatedAtDesc(sessions: readonly ChatSession[]): C
 export function normalizeChatSessions(raw: unknown): {
   sessions: ChatSession[];
   droppedCount: number;
+  droppedMessages: number;
 } {
+  const salvage = { droppedMessages: 0 };
   if (!Array.isArray(raw)) {
-    return { sessions: [], droppedCount: 0 };
+    return { sessions: [], droppedCount: 0, ...salvage };
   }
   const seenIds = new Set<string>();
   const valid: ChatSession[] = [];
   let droppedCount = 0;
 
   for (const item of raw) {
-    const ns = normalizeChatSession(item);
+    const ns = normalizeChatSession(item, salvage);
     if (!ns || seenIds.has(ns.id)) {
       droppedCount += 1;
       continue;
@@ -354,6 +381,7 @@ export function normalizeChatSessions(raw: unknown): {
   return {
     sessions: sortSessionsByUpdatedAtDesc(valid),
     droppedCount,
+    ...salvage,
   };
 }
 
@@ -376,6 +404,8 @@ export interface InitialAppLoadResult {
 export async function loadInitialAppState(deps: {
   loadSettingsEnvelope: () => Promise<PersistedLoadEnvelope>;
   loadSessionsEnvelope: () => Promise<PersistedLoadEnvelope>;
+  /** Copies sessions.json aside and returns the copy's file name. */
+  preserveSessionsCopy?: () => Promise<string>;
 }): Promise<InitialAppLoadResult> {
   const [settingsSettled, sessionsSettled] = await Promise.allSettled([
     deps.loadSettingsEnvelope(),
@@ -473,6 +503,21 @@ export async function loadInitialAppState(deps: {
             `Skipped ${norm.droppedCount} invalid conversations while loading sessions.json.`
           );
         }
+        if (norm.droppedMessages > 0) {
+          recoveryNotices.push(
+            `Skipped ${norm.droppedMessages} invalid messages while loading sessions.json.`
+          );
+        }
+        if (norm.droppedCount + norm.droppedMessages > 0 && deps.preserveSessionsCopy) {
+          // The next save writes only what was loaded, so keep the original for manual recovery.
+          try {
+            recoveryNotices.push(`The original history was kept as ${await deps.preserveSessionsCopy()}.`);
+          } catch (err) {
+            recoveryNotices.push(
+              `Could not keep a copy of the original history (${err instanceof Error ? err.message : String(err)}).`
+            );
+          }
+        }
         sessions = norm.sessions.length > 0 ? norm.sessions : [createNewSession(undefined, settings.uiLanguage ?? "en")];
       } catch {
         sessions = [createNewSession(undefined, settings.uiLanguage ?? "en")];
@@ -568,12 +613,21 @@ const describeSettingsReadError = (detail: string) =>
 
 export function createSessionsGuard(deps: {
   load: () => Promise<PersistedLoadEnvelope>;
+  preserveSessionsCopy?: () => Promise<string>;
   save: (sessions: ChatSession[]) => Promise<void>;
   current: () => ChatSession[];
   adopt: (merged: ChatSession[]) => void;
 }): UnreadFileGuard<ChatSession[]> {
   return new UnreadFileGuard({
     ...deps,
+    load: async () => {
+      const env = await deps.load();
+      if (env.raw && deps.preserveSessionsCopy) {
+        const norm = normalizeChatSessions(JSON.parse(stripUtf8Bom(env.raw)));
+        if (norm.droppedCount + norm.droppedMessages > 0) await deps.preserveSessionsCopy();
+      }
+      return env;
+    },
     describeReadError: describeSessionsReadError,
     // Keeps both versions on an ID conflict, e.g. after importing an older backup meanwhile.
     adoptStored: (stored) =>

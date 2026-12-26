@@ -37,6 +37,7 @@ import {
   readImportFile,
   saveSessions,
   saveSettings,
+  preserveSessionsCopy,
   writeExportFile,
 } from "./bridge/tauriBridge";
 import {
@@ -188,6 +189,7 @@ export function App() {
     () =>
       createSessionsGuard({
         load: loadSessionsEnvelope,
+        preserveSessionsCopy,
         save: saveSessions,
         current: () => sessionsRef.current,
         adopt: (merged) => {
@@ -316,6 +318,7 @@ export function App() {
       const loaded = await loadInitialAppState({
         loadSettingsEnvelope,
         loadSessionsEnvelope,
+        preserveSessionsCopy,
       });
       if (!active) return;
 

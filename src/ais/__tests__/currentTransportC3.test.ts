@@ -74,7 +74,8 @@ describe("C3a current AIS transport and native bridge", () => {
   it.each([403, 404])("retains READ HTTP %s failure without inventing a source read", async (status) => {
     native.mockResolvedValue({ ...page, status });
     const result = await runCentralHubTurn({ userText: "Fixture", history: [], mainAdapter: model("READ"), aisTransport: transport() });
-    expect(native).toHaveBeenCalledTimes(1);
+    // One credential check for tool availability, one fetch, no fetch retry.
+    expect(native.mock.calls.filter(([command]) => command !== "has_secret")).toHaveLength(1);
     expect(result.trace.ais.actualReads).toEqual([]);
     expect(result.trace.informationAttempts!.find((a) => a.action === "READ")).toMatchObject({ state: "failed", error: expect.stringContaining(`HTTP ${status}`) });
     const html = renderToStaticMarkup(createElement(CurrentTraceView, { trace: result.trace }));

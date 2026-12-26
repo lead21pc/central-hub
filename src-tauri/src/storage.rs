@@ -1,6 +1,7 @@
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -52,6 +53,10 @@ fn resolve_app_data_dir_override() -> Option<PathBuf> {
     } else {
         Some(PathBuf::from(trimmed))
     }
+}
+
+pub fn has_app_data_dir_override() -> bool {
+    resolve_app_data_dir_override().is_some()
 }
 
 fn app_data_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -599,6 +604,31 @@ pub fn load_sessions(app: AppHandle) -> Result<PersistedLoadResult, String> {
     load_json_with_recovery_inner(&dir, "sessions.json", ExpectedJsonKind::Array)
 }
 
+/// Keep sessions.json (or the backup it was loaded from) under a name derived from its content,
+/// so repeated starts do not pile up copies.
+pub fn preserve_sessions_copy_in_dir(dir: &Path) -> Result<String, String> {
+    let primary = dir.join("sessions.json");
+    let source = if primary.is_file() {
+        primary
+    } else {
+        backup_path_for(&primary)
+    };
+    let content = read_to_string_with_retry(&source).map_err(|e| e.to_string())?;
+    let digest = Sha256::digest(content.as_bytes());
+    let id: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
+    let name = format!("sessions.skipped.{id}.json");
+    let target = dir.join(&name);
+    if !target.is_file() {
+        write_temp_and_replace(&target, &content)?;
+    }
+    Ok(name)
+}
+
+#[tauri::command]
+pub fn preserve_sessions_copy(app: AppHandle) -> Result<String, String> {
+    preserve_sessions_copy_in_dir(&app_data_path(&app)?)
+}
+
 #[tauri::command]
 pub fn save_sessions(app: AppHandle, sessions_json: String) -> Result<(), String> {
     let clean = strip_utf8_bom(&sessions_json);
@@ -1002,6 +1032,32 @@ mod tests {
         assert_eq!(fs::read_to_string(&bak).unwrap(), r#"[{"id":"v1"}]"#);
         assert_eq!(fs::read_to_string(&target).unwrap(), r#"[{"id":"v3"}]"#);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preserved_sessions_copy_survives_later_saves_and_is_not_duplicated() {
+        let dir = std::env::temp_dir().join(format!(
+            "central_hub_preserve_{}_{}",
+            std::process::id(),
+            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let original = r#"[{"id":"damaged"}]"#;
+        fs::write(dir.join("sessions.json"), original).unwrap();
+
+        let name = preserve_sessions_copy_in_dir(&dir).unwrap();
+        assert_eq!(preserve_sessions_copy_in_dir(&dir).unwrap(), name);
+        for content in ["[1]", "[2]"] {
+            atomic_write_with_backup(&dir.join("sessions.json"), content, Some(ExpectedJsonKind::Array))
+                .unwrap();
+        }
+        assert_eq!(fs::read_to_string(dir.join(&name)).unwrap(), original);
+        let copies = fs::read_dir(&dir)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains("skipped"))
+            .count();
+        assert_eq!(copies, 1);
         let _ = fs::remove_dir_all(&dir);
     }
 

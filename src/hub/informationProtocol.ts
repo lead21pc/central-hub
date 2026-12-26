@@ -13,7 +13,7 @@ Result: {"text":"...","sourceIds":[],"currentCheckSourceIds":[]}. Include all ci
 SEARCH: {"action":"SEARCH","taskId":"T1","evidenceNeedId":"E1","query":"...","reason":"material gap this can reduce"}
 READ: {"action":"READ","taskId":"T1","evidenceNeedId":"E1","url":"https://...","reason":"material gap this can reduce"}
 RESPOND: {"action":"RESPOND","answer":"final synthesis","sourceIds":[],"currentCheckSourceIds":[],"complete":true}. complete must be false if any accepted task/need, dependency or blocker remains unresolved. Give useful independent results and explain the gaps.
-At most one nextStep. Use task evaluation sufficient only when all requirements, not merely tool execution, are satisfied. Do not restart a sufficient need. Do not open unrelated objectives. If tools unavailable or budgets exhausted, RESPOND partially with explicit gaps.`;
+At most one nextStep. Use task evaluation sufficient only when all requirements, not merely tool execution, are satisfied. Do not restart a sufficient need. Do not open unrelated objectives. When toolAvailability.search is false, READ a known relevant URL instead of SEARCH. If tools unavailable or budgets exhausted, RESPOND partially with explicit gaps.`;
 
 type Obj = Record<string, unknown>;
 // Native schemas constrain structure only. parseProposal/applyEvaluations still
@@ -196,8 +196,19 @@ export type NextStep = { action: "SEARCH"; taskId: string; evidenceNeedId: strin
   | { action: "READ"; taskId: string; evidenceNeedId: string; url: string; reason: string }
   | { action: "RESPOND"; answer: string; sourceIds: string[]; currentCheckSourceIds: string[]; complete: boolean };
 export interface Proposal { tasks?: Task[]; evaluations: unknown[]; nextStep: NextStep }
+/** Models without a JSON mode often wrap the object in a Markdown fence. */
+function parseModelJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    // Greedy up to the last fence, because the JSON strings may contain fences themselves.
+    const fenced = /```(?:json)?\s*(\{[\s\S]*\})\s*```/i.exec(text);
+    if (!fenced) throw error;
+    return JSON.parse(fenced[1]);
+  }
+}
 export function parseProposal(text: string, initial: boolean): Proposal {
-  const o = object(JSON.parse(text));
+  const o = object(parseModelJson(text));
   keys(o, initial ? ["tasks", "evaluations", "nextStep"] : ["evaluations", "nextStep"]);
   const step = object(o.nextStep);
   let nextStep: NextStep;

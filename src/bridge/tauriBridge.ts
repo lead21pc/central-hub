@@ -241,6 +241,10 @@ export async function loadSessionsEnvelope(): Promise<PersistedLoadEnvelope> {
   return invoke<PersistedLoadEnvelope>("load_sessions");
 }
 
+export async function preserveSessionsCopy(): Promise<string> {
+  return invoke<string>("preserve_sessions_copy");
+}
+
 export async function loadSettings(): Promise<AppSettings | null> {
   const env = await loadSettingsEnvelope();
   if (!env.raw) return null;

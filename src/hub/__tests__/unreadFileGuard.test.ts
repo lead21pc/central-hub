@@ -147,6 +147,43 @@ const openForm = (settings: AppSettings): AppSettings => ({
   fallback: { ...DEFAULT_FALLBACK_SETTINGS, ...settings.fallback },
 });
 
+describe("unusable entries in sessions.json", () => {
+  const damaged = () => {
+    const s = session("s", "first");
+    const at = "2026-01-02T00:00:00.000Z";
+    return { ...s, messages: [...s.messages, { id: "m2", role: "assistant", content: "no time" }, { id: "m3", role: "assistant", content: 42, createdAt: at }, { id: "m4", role: "user", content: "last", createdAt: at }] };
+  };
+
+  it("keeps the conversation, repairs metadata and preserves the original before anything is saved", async () => {
+    let copies = 0;
+    const loaded = await loadInitialAppState({
+      loadSettingsEnvelope: async () => ({ status: "missing" }),
+      loadSessionsEnvelope: async () => ({ status: "ok", raw: JSON.stringify([damaged()]) }),
+      preserveSessionsCopy: async () => { copies += 1; return "sessions.skipped.abc.json"; },
+    });
+    expect(loaded.sessions[0].messages.map((m) => m.content)).toEqual(["first", "no time", "last"]);
+    expect(loaded.sessions[0].messages[1].createdAt).toBe("2026-01-01T00:00:00.000Z");
+    expect(copies).toBe(1);
+    expect(loaded.recoveryNotices).toEqual([
+      "Skipped 1 invalid messages while loading sessions.json.",
+      "The original history was kept as sessions.skipped.abc.json.",
+    ]);
+  });
+
+  it("does not write a merged history when the original cannot be preserved", async () => {
+    let writes = 0;
+    const guard = createSessionsGuard({
+      load: async () => ({ status: "ok", raw: JSON.stringify([damaged()]) }),
+      preserveSessionsCopy: async () => { throw new Error("disk full"); },
+      save: async () => { writes += 1; },
+      current: () => [],
+      adopt: () => {},
+    });
+    await expect(guard.write([])).rejects.toThrow("disk full");
+    expect(writes).toBe(0);
+  });
+});
+
 describe("unread settings.json is never overwritten", () => {
   it("refuses saves while unreadable, then applies only the change to the stored settings", async () => {
     const disk = { settings: storedSettings(), locked: true, writes: 0 };
