@@ -36,7 +36,7 @@ export function PersistenceBanner({
         <div className="p-banner p-banner-err" role="alert">
           <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 2 }} />
           <div style={{ flex: 1 }}>
-            <strong>{t("Không lưu được dữ liệu xuống ổ đĩa:")}</strong>{" "}{t("Thay đổi hiện chỉ nằm tạm trong bộ nhớ và chưa được xác nhận lưu bền vững (")}{owned(saveError)}).
+            <strong>{t("Không lưu được dữ liệu xuống ổ đĩa:")}</strong>{" "}{t("Thay đổi hiện chỉ nằm tạm trong bộ nhớ và chưa được xác nhận lưu bền vững (")}{saveError.split(" | ").map(owned).join(" | ")}).
           </div>
           <button
             type="button"

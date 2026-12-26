@@ -369,6 +369,8 @@ export interface InitialAppLoadResult {
   };
   /** sessions.json exists or may exist but was never read, so it must not be overwritten blindly. */
   sessionsUnread: boolean;
+  /** Same for settings.json. */
+  settingsUnread: boolean;
 }
 
 export async function loadInitialAppState(deps: {
@@ -430,9 +432,10 @@ export async function loadInitialAppState(deps: {
         ? settingsSettled.reason.message
         : String(settingsSettled.reason);
     settings = normalizeAppSettings({});
-    recoveryNotices.push(
-      `Could not read settings.json (${msg}); using safe defaults.`
-    );
+    const notice = describeSettingsReadError(msg);
+    recoveryNotices.push(notice);
+    unpersistedRestore.settings = true;
+    unpersistedRestore.errorMessage = notice;
   }
 
   let sessions: ChatSession[] = [];
@@ -489,7 +492,7 @@ export async function loadInitialAppState(deps: {
         ? sessionsSettled.reason.message
         : String(sessionsSettled.reason);
     sessions = [createNewSession(undefined, settings.uiLanguage ?? "en")];
-    const notice = `Could not read sessions.json (${msg}). The file was left unchanged; retry to load your history.`;
+    const notice = describeSessionsReadError(msg);
     recoveryNotices.push(notice);
     // Marking this dirty exposes the existing Retry action, which reads the file again and merges it.
     unpersistedRestore.sessions = true;
@@ -505,23 +508,26 @@ export async function loadInitialAppState(deps: {
     recoveryNotices,
     unpersistedRestore,
     sessionsUnread: sessionsSettled.status === "rejected",
+    settingsUnread: settingsSettled.status === "rejected",
   };
 }
 
 /**
- * Session writer that never replaces a sessions.json the app has not read. While the stored
- * history is unread, a save first reads it and merges it with the in-memory sessions; if the
- * read fails again the save fails too, leaving the file and its backup untouched.
+ * Writer that never replaces a persisted file the app has not read. While the stored value is
+ * unread, a save first reads it and merges it with the in-memory state; if the read fails again
+ * the save fails too, leaving the file and its backup untouched.
  */
-export class UnreadHistoryGuard {
+export class UnreadFileGuard<T> {
   private unread = true;
 
   constructor(
     private readonly deps: {
       load: () => Promise<PersistedLoadEnvelope>;
-      save: (sessions: ChatSession[]) => Promise<void>;
-      current: () => ChatSession[];
-      adopt: (merged: ChatSession[]) => void;
+      describeReadError: (detail: string) => string;
+      /** Combine the in-memory state with the parsed file and make the result current. */
+      adoptStored: (stored: unknown) => void;
+      current: () => T;
+      save: (value: T) => Promise<void>;
     }
   ) {}
 
@@ -529,31 +535,119 @@ export class UnreadHistoryGuard {
     this.unread = unread;
   }
 
-  readonly write = async (next: ChatSession[]): Promise<void> => {
+  async ensureRead(): Promise<void> {
+    if (!this.unread) return;
+    let stored: unknown;
+    try {
+      const env = await this.deps.load();
+      stored = env.raw ? JSON.parse(stripUtf8Bom(env.raw)) : undefined;
+    } catch (err) {
+      throw new Error(this.deps.describeReadError(err instanceof Error ? err.message : String(err)));
+    }
+    // Another save may have merged while this one was reading.
+    if (!this.unread) return;
+    this.unread = false;
+    if (stored !== undefined) this.deps.adoptStored(stored);
+  }
+
+  readonly write = async (next: T): Promise<void> => {
     if (!this.unread) {
       await this.deps.save(next);
       return;
     }
-    let stored: ChatSession[];
-    try {
-      const env = await this.deps.load();
-      stored = env.raw
-        ? normalizeChatSessions(JSON.parse(stripUtf8Bom(env.raw)) as unknown).sessions
-        : [];
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new Error(
-        `Could not read sessions.json (${msg}). The file was left unchanged; retry to load your history.`
-      );
-    }
-    // Another save may have merged while this one was reading.
-    if (this.unread) {
-      this.unread = false;
-      // Keeps both versions on an ID conflict, e.g. after importing an older backup meanwhile.
-      this.deps.adopt(mergeSessions(this.deps.current(), stored).sessions);
-    }
+    await this.ensureRead();
     // `next` predates the merge, so write the merged state instead.
     await this.deps.save(this.deps.current());
+  };
+}
+
+const describeSessionsReadError = (detail: string) =>
+  `Could not read sessions.json (${detail}). The file was left unchanged; retry to load your history.`;
+const describeSettingsReadError = (detail: string) =>
+  `Could not read settings.json (${detail}). The file was left unchanged; retry to load your settings.`;
+
+export function createSessionsGuard(deps: {
+  load: () => Promise<PersistedLoadEnvelope>;
+  save: (sessions: ChatSession[]) => Promise<void>;
+  current: () => ChatSession[];
+  adopt: (merged: ChatSession[]) => void;
+}): UnreadFileGuard<ChatSession[]> {
+  return new UnreadFileGuard({
+    ...deps,
+    describeReadError: describeSessionsReadError,
+    // Keeps both versions on an ID conflict, e.g. after importing an older backup meanwhile.
+    adoptStored: (stored) =>
+      deps.adopt(mergeSessions(deps.current(), normalizeChatSessions(stored).sessions).sessions),
+  });
+}
+
+export function createSettingsGuard(deps: {
+  load: () => Promise<PersistedLoadEnvelope>;
+  save: (settings: AppSettings) => Promise<void>;
+  /** Settings the app started from, so that only the user's changes are applied to the file. */
+  base: () => AppSettings;
+  current: () => AppSettings;
+  adopt: (merged: AppSettings) => void;
+}): UnreadFileGuard<AppSettings> {
+  return new UnreadFileGuard({
+    ...deps,
+    describeReadError: describeSettingsReadError,
+    adoptStored: (stored) =>
+      deps.adopt(mergeSettingsChanges(deps.base(), deps.current(), normalizeAppSettings(stored))),
+  });
+}
+
+function mergeChange(base: unknown, next: unknown, target: unknown): unknown {
+  if (isPlainObject(base) && isPlainObject(next) && isPlainObject(target)) {
+    const out: Record<string, unknown> = { ...target };
+    for (const key of new Set([...Object.keys(base), ...Object.keys(next)])) {
+      const value = mergeChange(base[key], next[key], target[key]);
+      if (value === undefined) delete out[key];
+      else out[key] = value;
+    }
+    return out;
+  }
+  return JSON.stringify(base) === JSON.stringify(next) ? target : next;
+}
+
+/** Apply what changed between `base` and `next` onto `target`, matching profiles by ID. */
+export function mergeSettingsChanges(
+  base: AppSettings,
+  next: AppSettings,
+  target: AppSettings
+): AppSettings {
+  // The settings form fills in these defaults; that alone is not a user change.
+  const comparable = ({ profiles: _profiles, ...rest }: AppSettings) => ({
+    ...rest,
+    ais: { ...DEFAULT_AIS_SETTINGS, ...rest.ais },
+    fallback: { ...DEFAULT_FALLBACK_SETTINGS, ...rest.fallback },
+  });
+  const { profiles: targetProfiles, ...targetRest } = target;
+  const merged = mergeChange(comparable(base), comparable(next), targetRest) as Omit<AppSettings, "profiles">;
+
+  const baseById = new Map(base.profiles.map((p) => [p.id, p]));
+  const nextById = new Map(next.profiles.map((p) => [p.id, p]));
+  const targetById = new Map(targetProfiles.map((p) => [p.id, p]));
+  const profiles = [...new Set([...targetById.keys(), ...nextById.keys()])]
+    .map((id) =>
+      baseById.has(id) || nextById.has(id)
+        ? mergeChange(baseById.get(id), nextById.get(id), targetById.get(id))
+        : targetById.get(id)
+    )
+    .filter((p): p is ProviderProfile => p !== undefined);
+  const finalProfiles = profiles.length > 0 ? profiles : next.profiles;
+
+  // A choice may point at a placeholder profile that the target never had; keep the target's then.
+  const exists = (id: string | null | undefined) => finalProfiles.some((p) => p.id === id);
+  if (merged.fallback?.apiProfileId && !exists(merged.fallback.apiProfileId)) {
+    const stored = target.fallback?.apiProfileId ?? null;
+    merged.fallback = { ...merged.fallback, apiProfileId: exists(stored) ? stored : null };
+  }
+  return {
+    ...merged,
+    profiles: finalProfiles,
+    activeMainProfileId:
+      [merged.activeMainProfileId, target.activeMainProfileId].find(exists) ?? finalProfiles[0].id,
   };
 }
 
@@ -994,7 +1088,7 @@ export class PersistenceSaveTracker {
       sessions: this.sessionsInMemory,
       settings: this.settingsInMemory,
       hasUnpersistedChanges: this.sessionsDirty || this.settingsDirty,
-      errorMessage: errors.length > 0 ? errors.join(" | ") : null,
+      errorMessage: errors.length > 0 ? [...new Set(errors)].join(" | ") : null,
     };
   }
 
@@ -1017,6 +1111,11 @@ export class PersistenceSaveTracker {
   /** Replace the sessions a pending save or retry refers to, without changing its dirty state. */
   adoptSessions(sessions: ChatSession[]): void {
     this.sessionsInMemory = sessions;
+  }
+
+  /** Same as adoptSessions, for settings. */
+  adoptSettings(settings: AppSettings): void {
+    this.settingsInMemory = settings;
   }
 
   async saveSessionsTracked(

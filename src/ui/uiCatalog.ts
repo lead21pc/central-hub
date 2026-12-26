@@ -337,7 +337,7 @@ export const EN = {
   "Đã nạp cài đặt từ settings.json.bak vào bộ nhớ nhưng chưa thể ghi lại settings.json xuống đĩa.": "Loaded settings.json.bak into memory but could not restore settings.json on disk.",
   "settings.json không thể phân tích cú pháp; ứng dụng đang dùng cài đặt mặc định an toàn.": "Could not parse settings.json; using safe defaults.",
   "settings.json bị hỏng và đã được cách ly; ứng dụng đang dùng cài đặt mặc định an toàn.": "settings.json was corrupt and quarantined; using safe defaults.",
-  "Không đọc được settings.json ({0}); ứng dụng đang dùng cài đặt mặc định an toàn.": "Could not read settings.json ({0}); using safe defaults.",
+  "Không đọc được settings.json ({0}). Tệp vẫn được giữ nguyên; hãy thử lại để nạp cài đặt.": "Could not read settings.json ({0}). The file was left unchanged; retry to load your settings.",
   "sessions.json không phải mảng": "sessions.json is not an array",
   "Đã khôi phục sessions từ bản sao lưu sessions.json.bak (tệp lỗi đã được cách ly).": "Restored sessions from sessions.json.bak (corrupt file quarantined).",
   "Đã nạp lịch sử hội thoại từ sessions.json.bak vào bộ nhớ nhưng chưa thể ghi lại sessions.json xuống đĩa.": "Loaded sessions.json.bak into memory but could not restore sessions.json on disk.",

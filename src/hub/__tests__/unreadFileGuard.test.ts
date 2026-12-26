@@ -4,10 +4,14 @@ import {
   DEFAULT_APP_SETTINGS,
   loadInitialAppState,
   PersistenceSaveTracker,
-  UnreadHistoryGuard,
+  createSessionsGuard,
+  createSettingsGuard,
+  mergeSettingsChanges,
+  normalizeAppSettings,
   type PersistedLoadEnvelope,
 } from "../persistence";
-import type { ChatSession } from "../types";
+import { DEFAULT_AIS_SETTINGS, DEFAULT_FALLBACK_SETTINGS } from "../orchestrator";
+import type { AppSettings, ChatSession } from "../types";
 
 const session = (id: string, text: string): ChatSession => ({
   id,
@@ -26,7 +30,7 @@ function harness(stored: ChatSession[]) {
     if (disk.locked) throw "I/O error reading 'sessions.json'";
     return { status: "ok", raw: JSON.stringify(disk.sessions) };
   };
-  const guard = new UnreadHistoryGuard({
+  const guard = createSessionsGuard({
     load,
     save: async (next) => {
       disk.writes += 1;
@@ -122,5 +126,96 @@ describe("unread sessions.json is never overwritten", () => {
     expect((await h.start()).sessionsUnread).toBe(false);
     await h.commit([session("keep", "x")]);
     expect(ids(h.disk.sessions)).toEqual(["keep"]);
+  });
+});
+
+const profile = (id: string, over: object = {}) => ({ ...DEFAULT_APP_SETTINGS.profiles[0], id, name: id, ...over });
+const storedSettings = (): AppSettings => ({
+  uiLanguage: "en",
+  activeMainProfileId: "work",
+  profiles: [
+    profile("work", { baseUrl: "https://work.example/v1", model: "m1" }),
+    profile("openai-default", { model: "custom-model" }),
+  ],
+  ais: { ...DEFAULT_AIS_SETTINGS, timeBudgetSecs: 90 },
+  fallback: { enabled: true, apiProfileId: "openai-default" },
+});
+/** The settings form copies the settings it was opened with and fills in optional sections. */
+const openForm = (settings: AppSettings): AppSettings => ({
+  ...structuredClone(settings),
+  ais: { ...DEFAULT_AIS_SETTINGS, ...settings.ais },
+  fallback: { ...DEFAULT_FALLBACK_SETTINGS, ...settings.fallback },
+});
+
+describe("unread settings.json is never overwritten", () => {
+  it("refuses saves while unreadable, then applies only the change to the stored settings", async () => {
+    const disk = { settings: storedSettings(), locked: true, writes: 0 };
+    const load = async (): Promise<PersistedLoadEnvelope> => {
+      if (disk.locked) throw "I/O error reading 'settings.json'";
+      return { status: "ok", raw: JSON.stringify(disk.settings) };
+    };
+    const loaded = await loadInitialAppState({
+      loadSettingsEnvelope: load,
+      loadSessionsEnvelope: async () => ({ status: "missing" }),
+    });
+    expect(loaded.settingsUnread).toBe(true);
+    let current = loaded.settings;
+    const tracker = new PersistenceSaveTracker([], DEFAULT_APP_SETTINGS);
+    tracker.syncLoaded(loaded.sessions, loaded.settings, loaded.unpersistedRestore);
+    expect(tracker.state.errorMessage).toContain("left unchanged");
+    const guard = createSettingsGuard({
+      load,
+      save: async (next) => {
+        disk.writes += 1;
+        disk.settings = next;
+      },
+      base: () => loaded.settings,
+      current: () => current,
+      adopt: (merged) => {
+        current = merged;
+        tracker.adoptSettings(merged);
+      },
+    });
+
+    current = { ...current, uiLanguage: "vi" };
+    expect(await tracker.saveSettingsTracked(current, guard.write)).toBe(false);
+    expect(disk.writes).toBe(0);
+
+    disk.locked = false;
+    const retry = { saveSessions: async () => {}, saveSettings: guard.write };
+    expect(await tracker.retryPending(retry)).toBe(true);
+    expect(disk.settings).toEqual({ ...storedSettings(), uiLanguage: "vi" });
+    expect(tracker.state.settings).toEqual(disk.settings);
+    expect(tracker.state.errorMessage).toBeNull();
+  });
+
+  it("applies form edits made on placeholder defaults without touching other stored values", () => {
+    const base = normalizeAppSettings({});
+    const draft = openForm(base);
+    draft.profiles = [{ ...draft.profiles[0], streaming: false }, draft.profiles[1], profile("added")];
+    draft.fallback = { ...draft.fallback!, enabled: !DEFAULT_FALLBACK_SETTINGS.enabled };
+
+    const stored = storedSettings();
+    expect(mergeSettingsChanges(base, draft, stored)).toEqual({
+      ...stored,
+      profiles: [stored.profiles[0], { ...stored.profiles[1], streaming: false }, profile("added")],
+      fallback: { ...stored.fallback, enabled: !DEFAULT_FALLBACK_SETTINGS.enabled },
+    });
+    expect(mergeSettingsChanges(base, openForm(base), stored)).toEqual(stored);
+  });
+
+  it("keeps the stored active profile when the chosen placeholder does not exist on disk", () => {
+    const base = normalizeAppSettings({});
+    const draft = { ...openForm(base), activeMainProfileId: "ollama-local" };
+    expect(mergeSettingsChanges(base, draft, storedSettings()).activeMainProfileId).toBe("work");
+  });
+
+  it("saves form edits, including deletions, unchanged when the settings were read normally", () => {
+    const base = storedSettings();
+    const draft = openForm(base);
+    draft.profiles = [draft.profiles[1], profile("added")];
+    draft.activeMainProfileId = "added";
+    draft.fallback = { enabled: false, apiProfileId: null };
+    expect(mergeSettingsChanges(base, draft, base)).toEqual(draft);
   });
 });

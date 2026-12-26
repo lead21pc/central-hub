@@ -78,7 +78,9 @@ import {
   PersistenceSaveTracker,
   renameSessionInList,
   sortSessionsByUpdatedAtDesc,
-  UnreadHistoryGuard,
+  createSessionsGuard,
+  createSettingsGuard,
+  mergeSettingsChanges,
 } from "./hub/persistence";
 import type { AppSettings, ChatMessage, ChatSession, TurnPhase } from "./hub/types";
 import { MarkdownContent } from "./ui/MarkdownContent";
@@ -184,7 +186,7 @@ export function App() {
   );
   const [historyGuard] = useState(
     () =>
-      new UnreadHistoryGuard({
+      createSessionsGuard({
         load: loadSessionsEnvelope,
         save: saveSessions,
         current: () => sessionsRef.current,
@@ -196,6 +198,24 @@ export function App() {
         },
       })
   );
+  const loadedSettingsRef = useRef<AppSettings>(DEFAULT_APP_SETTINGS);
+  const [settingsGuard] = useState(
+    () =>
+      createSettingsGuard({
+        load: loadSettingsEnvelope,
+        save: saveSettings,
+        base: () => loadedSettingsRef.current,
+        current: () => settingsRef.current,
+        adopt: (merged) => {
+          settingsRef.current = merged;
+          saveTrackerRef.current.adoptSettings(merged);
+          setSettings(merged);
+          setRecoveryNotices((prev) => prev.filter((n) => !n.startsWith("Could not read settings.json")));
+        },
+      })
+  );
+  /** What the open settings form started from, so saving it applies only the user's edits. */
+  const settingsFormBaseRef = useRef<AppSettings>(DEFAULT_APP_SETTINGS);
   const manuallyRenamedIdsRef = useRef<Set<string>>(new Set());
 
   const activeSession = useMemo(
@@ -246,6 +266,7 @@ export function App() {
     } else {
       lastFocusBeforeModalRef.current = null;
     }
+    settingsFormBaseRef.current = settingsRef.current;
     setShowSettings(true);
   };
 
@@ -299,6 +320,8 @@ export function App() {
       if (!active) return;
 
       settingsRef.current = loaded.settings;
+      loadedSettingsRef.current = loaded.settings;
+      settingsGuard.setUnread(loaded.settingsUnread);
       sessionsRef.current = loaded.sessions;
       historyGuard.setUnread(loaded.sessionsUnread);
       saveTrackerRef.current.syncLoaded(
@@ -436,8 +459,11 @@ export function App() {
     });
   };
 
-  const handleSaveSettings = async (next: AppSettings) => {
+  const handleSaveSettings = async (draft: AppSettings) => {
+    await settingsGuard.ensureRead();
+    const next = mergeSettingsChanges(settingsFormBaseRef.current, draft, settingsRef.current);
     await saveSettings(next);
+    settingsFormBaseRef.current = draft;
     settingsRef.current = next;
     setSettings(next);
     saveTrackerRef.current.markSettingsSavedExternally(next);
@@ -454,7 +480,7 @@ export function App() {
     };
     settingsRef.current = next;
     setSettings(next);
-    await saveTrackerRef.current.saveSettingsTracked(next, saveSettings);
+    await saveTrackerRef.current.saveSettingsTracked(next, settingsGuard.write);
     setSaveError(saveTrackerRef.current.state.errorMessage);
   };
 
@@ -463,7 +489,7 @@ export function App() {
     try {
       await saveTrackerRef.current.retryPending({
         saveSessions: historyGuard.write,
-        saveSettings,
+        saveSettings: settingsGuard.write,
       });
       setSaveError(saveTrackerRef.current.state.errorMessage);
     } finally {
@@ -688,7 +714,7 @@ export function App() {
   const handleLanguageChange = async (uiLanguage: "en" | "vi") => {
     const next = { ...settingsRef.current, uiLanguage };
     settingsRef.current = next; setSettings(next);
-    await saveTrackerRef.current.saveSettingsTracked(next, saveSettings);
+    await saveTrackerRef.current.saveSettingsTracked(next, settingsGuard.write);
     setSaveError(saveTrackerRef.current.state.errorMessage);
   };
 
