@@ -12,8 +12,8 @@ import path from "node:path";
 import type { ModelAdapter,ModelRequest } from "../../adapters/types";
 import type { AisTransport } from "../../ais/types";
 import { APPLICATION_CONTEXT,SPECIALISTS } from "../applicationContext";
-import { INFORMATION_LIMITS,runCentralHubTurn,type RunTurnInput } from "../orchestrator";
-import { applyEvaluations,parseProposal,parseTasks,validateResult,INITIAL_PROPOSAL_SCHEMA,RESEARCH_PROPOSAL_SCHEMA } from "../informationProtocol";
+import { INFORMATION_LIMITS,limitSourceContent,MAX_MODEL_SOURCE_CHARS,rateLimitDelayMs,runCentralHubTurn,type RunTurnInput } from "../orchestrator";
+import { applyEvaluations,parseProposal,parseTasks,unreadUrls,validateResult,INITIAL_PROPOSAL_SCHEMA,RESEARCH_PROPOSAL_SCHEMA } from "../informationProtocol";
 import { DEFAULT_APP_SETTINGS,createNewSession,exportSessionsToJson,parseAndMergeImportedSessions } from "../persistence";
 
 const profile = DEFAULT_APP_SETTINGS.profiles[0];
@@ -573,7 +573,7 @@ describe("M5 retry semantics", () => {
     expect(r.trace.fallbacks).toHaveLength(1);
   });
 
-  it("M5b: does not retry or force fallback on 429 when CLI fallback is disabled or primary is API", async () => {
+  it("M5b: does not retry or force fallback on a CLI 429 when CLI fallback is disabled", async () => {
     const cli = model(() => new Error("HTTP 429 rate limit"));
     Object.defineProperty(cli.adapter, "profile", { value: { ...profile, id: "cli-codex", kind: "cli-codex" } });
     const fb = model([]);
@@ -582,10 +582,97 @@ describe("M5 retry semantics", () => {
     ).rejects.toThrow(/429/);
     expect(cli.requests).toHaveLength(1);
     expect(fb.complete).not.toHaveBeenCalled();
+  });
 
-    const api = model(() => new Error("HTTP 429 Too Many Requests"));
-    await expect(runCentralHubTurn(input(api.adapter))).rejects.toThrow(/429/);
-    expect(api.requests).toHaveLength(1);
+  it("waits and repeats a rate-limited API request, at most twice", async () => {
+    vi.useFakeTimers();
+    try {
+      const done = { tasks: [task([])], evaluations: [evaluation()], nextStep: respond() };
+      const m = model([new Error("HTTP 429 Too Many Requests"), new Error("HTTP 429: Please try again in 5s."), done]);
+      const pending = runCentralHubTurn(input(m.adapter));
+      await vi.advanceTimersByTimeAsync(1_999); expect(m.requests).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1); expect(m.requests).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(5_249); expect(m.requests).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await pending).answer).toBe("Answer");
+
+      const limited = model(() => new Error("HTTP 429 Too Many Requests"));
+      const rejected = expect(runCentralHubTurn(input(limited.adapter))).rejects.toThrow(/429/);
+      await vi.advanceTimersByTimeAsync(60_000); await rejected;
+      expect(limited.requests).toHaveLength(3);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each([
+    ["HTTP 429: Rate limit reached. Please try again in 120ms.", 370],
+    ["HTTP 429: Please try again in 1.2s.", 1_450],
+    ["HTTP 429: You exceeded your current quota. Please retry in 12.5s.", 12_750],
+    ["HTTP 429: Please try again in 6m0s.", null],
+    ["HTTP 429: You exceeded your current quota, please check your plan and billing details.", null],
+    ["HTTP 429", 2_000],
+    ["HTTP 500", null],
+  ])("derives the rate-limit wait from: %s", (message, expected) => {
+    expect(rateLimitDelayMs(message, 0)).toBe(expected);
+  });
+
+  it.each([
+    "Claude CLI reported an error: You've hit your session limit · resets 3pm",
+    "Claude CLI reported an error: You've hit your monthly spend limit",
+    "Claude CLI reported an error: You're out of extra usage",
+  ])("stays on the fallback API for the rest of the turn after: %s", async (message) => {
+    const cli = model(() => new Error(message));
+    Object.defineProperty(cli.adapter, "profile", { value: { ...profile, id: "cli", kind: "cli-claude" } });
+    const fb = model([
+      { tasks: [task()], evaluations: [], nextStep: read() },
+      { evaluations: [evaluation([evNeed()], true, result("Answer", ["E1:S1"]))], nextStep: respond(true, "Answer", ["E1:S1"]) },
+    ]);
+    const r = await runCentralHubTurn(input(cli.adapter, { fallbackApiAdapter: fb.adapter, aisTransport: transport() }));
+    expect(cli.requests).toHaveLength(1);
+    expect(fb.requests).toHaveLength(2);
+    expect(r.trace.fallbacks).toHaveLength(1);
+  });
+
+  it("lets READ resolve a need after SEARCH failed for a missing Brave key", async () => {
+    const m = model([
+      { tasks: [task()], evaluations: [], nextStep: search() },
+      { evaluations: [], nextStep: read() },
+      { evaluations: [evaluation([evNeed()], true, result("Answer", ["E1:S1"]))], nextStep: respond(true, "Answer", ["E1:S1"]) },
+    ]);
+    const t = transport({ hasBraveKey: async () => false });
+    const r = await runCentralHubTurn(input(m.adapter, { aisTransport: t }));
+    expect(m.requests).toHaveLength(3);
+    expect(m.requests[0].instructions).toContain('"toolAvailability":{"search":false,"read":true}');
+    expect(t.braveSearch).not.toHaveBeenCalled();
+    expect(r.trace.tasks?.[0].status).toBe("complete");
+    expect(r.trace.blockers).toEqual([]);
+  });
+
+  it("accepts a proposal wrapped in a Markdown fence, but still no plain prose", () => {
+    const json = JSON.stringify({ evaluations: [], nextStep: respond(true, "Use:\n```json\n{}\n```") }, null, 2);
+    const plain = parseProposal(json, false);
+    expect(parseProposal(`\`\`\`json\n${json}\n\`\`\``, false)).toEqual(plain);
+    expect(parseProposal(`Here it is:\n\`\`\`\n${json}\n\`\`\`\n`, false)).toEqual(plain);
+    expect(() => parseProposal(`Here it is: ${json}`, false)).toThrow();
+  });
+
+  it("marks a page cut at the per-page limit", async () => {
+    const m = model([{ tasks: [task()], evaluations: [], nextStep: read() }, { evaluations: [], nextStep: respond(false) }]);
+    const long = { finalUrl: "https://example.com/", status: 200, contentType: "text/plain", body: "x".repeat(90_000), truncated: false };
+    const r = await runCentralHubTurn(input(m.adapter, { aisTransport: transport({ fetchPage: async () => long }) }));
+    expect(m.requests[1].instructions).toContain("Source content truncated to the first 80000 of 90000 characters");
+    expect(r.trace.ais.sources[0].content).toHaveLength(80_000);
+  });
+
+  it("does not shorten sources that fit, and gives unused room to longer ones", () => {
+    const src = (n: number, length: number) => ({ id: `E1:S${n}`, evidenceNeedId: "E1", index: n, title: "", url: `https://example.com/${n}`, readLevel: "extracted_page" as const, readAttemptId: `a${n}`, content: "x".repeat(length) });
+    const attempts = [1, 2, 3, 4].map((n) => ({ id: `a${n}`, turnId: "t", action: "READ" as const, target: "", executor: "http", state: "succeeded" as const }));
+    const small = [src(1, 100), src(2, 200)];
+    expect(limitSourceContent(small, attempts)).toEqual(small);
+    // The re-read page (latest attempt) is listed first but still counts as the latest.
+    const mixed = [{ ...src(1, 80_000), readAttemptId: "a4" }, src(2, 80_000), src(3, 10_000), { ...src(4, 80_000), readAttemptId: "a1" }];
+    const lengths = limitSourceContent(mixed, attempts).map((s) => s.content!.length);
+    expect(lengths).toEqual([80_000, 75_000, 10_000, 75_000]);
+    expect(lengths.reduce((a, b) => a + b)).toBe(MAX_MODEL_SOURCE_CHARS);
   });
 
   it("M5c: waits 500ms then 1500ms between transient 503 retries", async () => {
@@ -732,6 +819,40 @@ describe("M2 citation URL parsing", () => {
     expect(multi.sourceIds).toEqual(["E1:S1", "E1:S2", "E1:S4"]);
   });
 
+  it("rejects unread URLs in titled, angle-bracket and reference-style links", () => {
+    const source = makeReadSource("E1:S1", "https://example.com/a");
+    const check = (text: string) => validateResult(result(text, ["E1:S1"]), [source], attempts);
+    for (const link of [
+      '[x](https://other.example/ "Title")', "[x]( https://other.example/ 'Title' )", "[x](<https://other.example/>)",
+      "See [x][1].\n\n[1]: https://other.example/", "[1]: <https://other.example/> \"Title\"",
+    ]) {
+      expect(() => check(link), link).toThrow(/citation URL missing read reference/);
+      expect(check(link.replace("other.example/", "example.com/a")).sourceIds).toEqual(["E1:S1"]);
+    }
+  });
+  it("treats only evidence-need prefixes as source IDs", () => {
+    const text = "Galaxy:S24 costs more than Galaxy:S23.";
+    expect(validateResult(result(text), [], []).text).toBe(text);
+    expect(() => validateResult(result("Fact E1:S9"), [], [])).toThrow(/uncited source ID/);
+    expect(() => validateResult(result("Fact price:S1"), [], [], ["price"])).toThrow(/uncited source ID/);
+  });
+  it("reports plain URLs that were neither read nor supplied, without rejecting the answer", async () => {
+    const read = makeReadSource("E1:S1", "https://en.wikipedia.org/wiki/Rust_(programming_language)");
+    expect(unreadUrls(`[Rust](${read.url}), ${read.url}, (${read.url}). \`https://code.example/\``, [read], "")).toEqual([]);
+    expect(unreadUrls("See https://new.example/a_(b), <https://auto.example/> and https://user.example/x.", [read], "Open https://user.example/x"))
+      .toEqual(["https://new.example/a_(b)", "https://auto.example/"]);
+
+    const m = model([{ tasks: [task([])], evaluations: [evaluation()], nextStep: respond(true, "Try https://unread.example/.") }]);
+    const r = await runCentralHubTurn(input(m.adapter));
+    expect(r.answer).toBe("Try https://unread.example/.");
+    expect(r.trace.warnings).toEqual(["The answer mentions URLs that were not read in this turn: https://unread.example/"]);
+  });
+  it("warns when an Authoring directive is not exact instead of ignoring it silently", async () => {
+    const m = model([{ tasks: [task([])], evaluations: [evaluation()], nextStep: respond() }]);
+    const r = await runCentralHubTurn(input(m.adapter, { userText: "/AT \nWrite a prompt" }));
+    expect(r.trace.authoringForm).toBeNull();
+    expect(r.trace.warnings).toEqual([expect.stringContaining("Invalid Authoring syntax")]);
+  });
   it("M2-E: handles malformed/unbalanced links without crashing and still rejects uncited URLs with parentheses", () => {
     const balancedUrl = "https://en.wikipedia.org/wiki/Rust_(programming_language)";
     const source = makeReadSource("E1:S1", balancedUrl);

@@ -1,6 +1,6 @@
 [package]
 name = "central-hub-app"
-version = "1.0.1"
+version = "1.1.0"
 description = "Central Hub v2.2 local desktop orchestrator"
 edition = "2021"
 license = "MPL-2.0"
@@ -22,4 +22,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "proce
 futures-util = "0.3"
 keyring = { version = "3", features = ["windows-native"] }
 sha2 = "0.10"
+encoding_rs = "0.8"
 zeroize = "1"
+tauri-plugin-single-instance = "2"

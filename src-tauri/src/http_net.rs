@@ -131,6 +131,47 @@ fn normalize_read_content_type(raw: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// Value of the first `key=...` in a header, `<meta>` tag or XML declaration.
+fn declared_encoding(text: &str, key: &str) -> Option<&'static encoding_rs::Encoding> {
+    let lower = text.to_ascii_lowercase();
+    lower.match_indices(key).find_map(|(at, _)| {
+        let value = lower[at + key.len()..].trim_start().strip_prefix('=')?;
+        let label = value
+            .trim_start()
+            .trim_start_matches(['"', '\''])
+            .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ';' | '>' | '/' | '?'))
+            .next()?;
+        encoding_rs::Encoding::for_label(label.as_bytes())
+    })
+}
+
+/// Decode a page with its declared charset (header first, then the document itself). Valid UTF-8
+/// wins over a wrong declaration, and undeclared content is treated as UTF-8.
+fn decode_page_body(bytes: &[u8], content_type: &str) -> String {
+    let encoding = declared_encoding(content_type, "charset").or_else(|| {
+        let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
+        let media_type = normalize_read_content_type(content_type);
+        let in_document = match media_type.as_str() {
+            "text/html" | "application/xhtml+xml" => declared_encoding(&head, "charset")
+                .or_else(|| declared_encoding(&head, "encoding")),
+            "application/xml" | "text/xml" => declared_encoding(&head, "encoding"),
+            _ => None,
+        };
+        // The declaration was readable as ASCII, so it cannot really be UTF-16.
+        in_document.filter(|e| *e != encoding_rs::UTF_16LE && *e != encoding_rs::UTF_16BE)
+    });
+    let is_utf8 = match std::str::from_utf8(bytes) {
+        Ok(_) => true,
+        // Real UTF-8 text whose last character was cut at the size limit.
+        Err(e) => e.error_len().is_none() && !bytes[..e.valid_up_to()].is_ascii(),
+    };
+    let encoding = match encoding {
+        Some(e) if !is_utf8 || !e.is_ascii_compatible() => e,
+        _ => encoding_rs::UTF_8,
+    };
+    encoding.decode(bytes).0.into_owned()
+}
+
 fn is_supported_read_content_type(raw: &str) -> bool {
     let media_type = normalize_read_content_type(raw);
     SUPPORTED_READ_CONTENT_TYPES.contains(&media_type.as_str())
@@ -973,7 +1014,7 @@ where
             buf.extend_from_slice(&chunk);
         }
 
-        let body = String::from_utf8_lossy(&buf).to_string();
+        let body = decode_page_body(&buf, &content_type);
         return Ok(SafeFetchResult {
             final_url: current.to_string(),
             status: status_code,
@@ -2237,6 +2278,29 @@ mod tests {
         let oversized = vec![b'A'; MAX_STREAM_LINE_BYTES + 8192];
         let err = run_split_stream_fixture(vec![oversized]).await.unwrap_err();
         assert!(err.contains("maximum buffered size") || err.contains("stream line"));
+    }
+
+    #[test]
+    fn decodes_pages_with_their_declared_charset() {
+        let sjis: &[u8] = &[0x93, 0xfa, 0x96, 0x7b]; // 日本
+        let page = |head: &str, body: &[u8]| [head.as_bytes(), body].concat();
+        let text = |bytes: &[u8], content_type: &str| decode_page_body(bytes, content_type);
+
+        assert_eq!(text(sjis, "text/plain; charset=Shift_JIS"), "日本");
+        assert_eq!(text(&[0xe9], "text/html;charset=\"ISO-8859-1\""), "é");
+        assert!(text(&page("<meta charset='shift_jis'>", sjis), "text/html").ends_with("日本"));
+        let http_equiv = "<META http-equiv=Content-Type content=\"text/html; charset=windows-1258\">";
+        assert!(text(&page(http_equiv, &[0xf0]), "text/html").ends_with('đ'));
+        let xml = "<?xml version=\"1.0\" encoding=\"Shift_JIS\"?>";
+        assert!(text(&page(xml, sjis), "application/xml").ends_with("日本"));
+        assert_eq!(text(&[0xff, 0xfe, 0x41, 0x00], "text/plain"), "A");
+        assert_eq!(text(b"\x1b$BF|K\\\x1b(B", "text/plain; charset=iso-2022-jp"), "日本");
+
+        // UTF-8 stays UTF-8: undeclared, misdeclared, or cut inside the last character.
+        assert_eq!(text("Tiếng Việt".as_bytes(), "text/html"), "Tiếng Việt");
+        assert_eq!(text("Tiếng Việt".as_bytes(), "text/html; charset=iso-8859-1"), "Tiếng Việt");
+        assert_eq!(text(&"Tiếng ế".as_bytes()[..10], "text/html; charset=windows-1252"), "Tiếng \u{fffd}");
+        assert_eq!(text(&[b'a', 0xff], "text/plain; charset=unknown-label"), "a\u{fffd}");
     }
 
     #[tokio::test]

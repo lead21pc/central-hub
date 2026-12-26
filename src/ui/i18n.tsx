@@ -30,7 +30,7 @@ export const VI = {
   "Routing…": "Đang định tuyến…", "Loading Hub…": "Đang nạp Hub…", "Parsing directives…": "Đang đọc chỉ thị…",
   "AIS running…": "AIS đang chạy…", "Generating…": "Đang tạo câu trả lời…", "Done": "Hoàn tất", "Error": "Lỗi",
   "2. Models & Provider Profiles (API / CLI Subscription)": "2. Model và profile provider (API / CLI gói thuê bao)",
-  "API preset:": "Mẫu API:", "Streaming:": "Truyền chữ trực tiếp:", "Native Web Search:": "Tìm kiếm web sẵn có:",
+  "API preset:": "Mẫu API:", "Native Web Search:": "Tìm kiếm web sẵn có:",
   "Base URL (OpenAI-compatible) *": "Base URL (OpenAI-compatible) *",
   "5. Credentials (Windows Credential Manager)": "5. Khóa truy cập (Windows Credential Manager)",
   "Brave Search API Key": "API key Brave Search", "blocker": "mục bị chặn", "Authoring directive:": "Chỉ thị Authoring:",

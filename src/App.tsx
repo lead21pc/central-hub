@@ -37,6 +37,7 @@ import {
   readImportFile,
   saveSessions,
   saveSettings,
+  preserveSessionsCopy,
   writeExportFile,
 } from "./bridge/tauriBridge";
 import {
@@ -78,6 +79,9 @@ import {
   PersistenceSaveTracker,
   renameSessionInList,
   sortSessionsByUpdatedAtDesc,
+  createSessionsGuard,
+  createSettingsGuard,
+  mergeSettingsChanges,
 } from "./hub/persistence";
 import type { AppSettings, ChatMessage, ChatSession, TurnPhase } from "./hub/types";
 import { MarkdownContent } from "./ui/MarkdownContent";
@@ -181,6 +185,39 @@ export function App() {
   const saveTrackerRef = useRef<PersistenceSaveTracker>(
     new PersistenceSaveTracker([], DEFAULT_APP_SETTINGS)
   );
+  const [historyGuard] = useState(
+    () =>
+      createSessionsGuard({
+        load: loadSessionsEnvelope,
+        preserveSessionsCopy,
+        save: saveSessions,
+        current: () => sessionsRef.current,
+        adopt: (merged) => {
+          sessionsRef.current = merged;
+          saveTrackerRef.current.adoptSessions(merged);
+          setSessions(merged);
+          setRecoveryNotices((prev) => prev.filter((n) => !n.startsWith("Could not read sessions.json")));
+        },
+      })
+  );
+  const loadedSettingsRef = useRef<AppSettings>(DEFAULT_APP_SETTINGS);
+  const [settingsGuard] = useState(
+    () =>
+      createSettingsGuard({
+        load: loadSettingsEnvelope,
+        save: saveSettings,
+        base: () => loadedSettingsRef.current,
+        current: () => settingsRef.current,
+        adopt: (merged) => {
+          settingsRef.current = merged;
+          saveTrackerRef.current.adoptSettings(merged);
+          setSettings(merged);
+          setRecoveryNotices((prev) => prev.filter((n) => !n.startsWith("Could not read settings.json")));
+        },
+      })
+  );
+  /** What the open settings form started from, so saving it applies only the user's edits. */
+  const settingsFormBaseRef = useRef<AppSettings>(DEFAULT_APP_SETTINGS);
   const manuallyRenamedIdsRef = useRef<Set<string>>(new Set());
 
   const activeSession = useMemo(
@@ -231,6 +268,7 @@ export function App() {
     } else {
       lastFocusBeforeModalRef.current = null;
     }
+    settingsFormBaseRef.current = settingsRef.current;
     setShowSettings(true);
   };
 
@@ -254,7 +292,7 @@ export function App() {
   const commitSessionsState = async (nextSorted: ChatSession[]) => {
     sessionsRef.current = nextSorted;
     setSessions(nextSorted);
-    await saveTrackerRef.current.saveSessionsTracked(nextSorted, saveSessions);
+    await saveTrackerRef.current.saveSessionsTracked(nextSorted, historyGuard.write);
     setSaveError(saveTrackerRef.current.state.errorMessage);
   };
 
@@ -280,11 +318,15 @@ export function App() {
       const loaded = await loadInitialAppState({
         loadSettingsEnvelope,
         loadSessionsEnvelope,
+        preserveSessionsCopy,
       });
       if (!active) return;
 
       settingsRef.current = loaded.settings;
+      loadedSettingsRef.current = loaded.settings;
+      settingsGuard.setUnread(loaded.settingsUnread);
       sessionsRef.current = loaded.sessions;
+      historyGuard.setUnread(loaded.sessionsUnread);
       saveTrackerRef.current.syncLoaded(
         loaded.sessions,
         loaded.settings,
@@ -420,8 +462,11 @@ export function App() {
     });
   };
 
-  const handleSaveSettings = async (next: AppSettings) => {
+  const handleSaveSettings = async (draft: AppSettings) => {
+    await settingsGuard.ensureRead();
+    const next = mergeSettingsChanges(settingsFormBaseRef.current, draft, settingsRef.current);
     await saveSettings(next);
+    settingsFormBaseRef.current = draft;
     settingsRef.current = next;
     setSettings(next);
     saveTrackerRef.current.markSettingsSavedExternally(next);
@@ -438,7 +483,7 @@ export function App() {
     };
     settingsRef.current = next;
     setSettings(next);
-    await saveTrackerRef.current.saveSettingsTracked(next, saveSettings);
+    await saveTrackerRef.current.saveSettingsTracked(next, settingsGuard.write);
     setSaveError(saveTrackerRef.current.state.errorMessage);
   };
 
@@ -446,8 +491,8 @@ export function App() {
     setRetryingSave(true);
     try {
       await saveTrackerRef.current.retryPending({
-        saveSessions,
-        saveSettings,
+        saveSessions: historyGuard.write,
+        saveSettings: settingsGuard.write,
       });
       setSaveError(saveTrackerRef.current.state.errorMessage);
     } finally {
@@ -672,7 +717,7 @@ export function App() {
   const handleLanguageChange = async (uiLanguage: "en" | "vi") => {
     const next = { ...settingsRef.current, uiLanguage };
     settingsRef.current = next; setSettings(next);
-    await saveTrackerRef.current.saveSettingsTracked(next, saveSettings);
+    await saveTrackerRef.current.saveSettingsTracked(next, settingsGuard.write);
     setSaveError(saveTrackerRef.current.state.errorMessage);
   };
 
@@ -716,14 +761,10 @@ export function App() {
     const aisCfg = { ...DEFAULT_AIS_SETTINGS, ...(settings.ais ?? {}) };
     const fallbackCfg = { ...DEFAULT_FALLBACK_SETTINGS, ...(settings.fallback ?? {}) };
 
-    const fallbackApiProfile =
-      (fallbackCfg.apiProfileId
-        ? settings.profiles.find(
-            (p) => p.id === fallbackCfg.apiProfileId && p.kind === "openai-compatible"
-          )
-        : null) ??
-      settings.profiles.find((p) => p.kind === "openai-compatible") ??
-      null;
+    // Fallback sends the conversation to another provider, so only a profile the user chose qualifies.
+    const fallbackApiProfile = settings.profiles.find(
+      (p) => p.id === fallbackCfg.apiProfileId && p.kind === "openai-compatible"
+    );
     const fallbackApiAdapter = fallbackApiProfile
       ? createModelAdapter(fallbackApiProfile, transports)
       : null;

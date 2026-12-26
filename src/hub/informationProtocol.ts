@@ -13,7 +13,7 @@ Result: {"text":"...","sourceIds":[],"currentCheckSourceIds":[]}. Include all ci
 SEARCH: {"action":"SEARCH","taskId":"T1","evidenceNeedId":"E1","query":"...","reason":"material gap this can reduce"}
 READ: {"action":"READ","taskId":"T1","evidenceNeedId":"E1","url":"https://...","reason":"material gap this can reduce"}
 RESPOND: {"action":"RESPOND","answer":"final synthesis","sourceIds":[],"currentCheckSourceIds":[],"complete":true}. complete must be false if any accepted task/need, dependency or blocker remains unresolved. Give useful independent results and explain the gaps.
-At most one nextStep. Use task evaluation sufficient only when all requirements, not merely tool execution, are satisfied. Do not restart a sufficient need. Do not open unrelated objectives. If tools unavailable or budgets exhausted, RESPOND partially with explicit gaps.`;
+At most one nextStep. Use task evaluation sufficient only when all requirements, not merely tool execution, are satisfied. Do not restart a sufficient need. Do not open unrelated objectives. When toolAvailability.search is false, READ a known relevant URL instead of SEARCH. If tools unavailable or budgets exhausted, RESPOND partially with explicit gaps.`;
 
 type Obj = Record<string, unknown>;
 // Native schemas constrain structure only. parseProposal/applyEvaluations still
@@ -132,49 +132,63 @@ function readSource(sid: string, sources: InformationSource[], attempts: Informa
   }
   return s;
 }
+/** URLs of inline links (plain, `<...>` or titled) and of reference definitions. */
 export function extractMarkdownCitationUrls(text: string): string[] {
   const urls: string[] = [];
   let i = 0;
   while (i < text.length) {
     const marker = text.indexOf("](", i);
     if (marker === -1) break;
-    const start = marker + 2;
-    const scheme = text.slice(start, start + 8).toLowerCase();
-    if (!scheme.startsWith("http://") && !scheme.startsWith("https://")) {
-      i = start;
-      continue;
-    }
+    let start = marker + 2;
+    while (/[ \t]/.test(text[start] ?? "")) start += 1;
+    i = start;
+    const angled = text[start] === "<";
+    if (angled) start += 1;
+    if (!/^https?:\/\//i.test(text.slice(start, start + 8))) continue;
     let depth = 0;
-    let closedAt = -1;
-    let aborted = false;
     for (let k = start; k < text.length; k++) {
       const ch = text[k];
       const code = ch.charCodeAt(0);
-      if (code <= 0x1f || code === 0x7f || ch === "<" || ch === ">" || /\s/.test(ch)) {
-        aborted = true;
+      if (angled ? ch === ">" : ch === ")" && depth === 0) {
+        urls.push(text.slice(start, k));
+        i = k + 1;
         break;
       }
-      if (ch === "(") {
-        depth += 1;
-      } else if (ch === ")") {
-        if (depth === 0) {
-          closedAt = k;
-          break;
-        }
-        depth -= 1;
+      if (/\s/.test(ch)) {
+        // Only an optional title may follow the URL.
+        if (!angled && /^\s+(?:"[^"]*"|'[^']*'|\([^()]*\))?\s*\)/.test(text.slice(k, k + 500))) urls.push(text.slice(start, k));
+        break;
       }
-    }
-    if (!aborted && closedAt > start) {
-      urls.push(text.slice(start, closedAt));
-      i = closedAt + 1;
-    } else {
-      i = start;
+      if (code <= 0x1f || code === 0x7f || ch === "<" || ch === ">") break;
+      if (ch === "(") depth += 1;
+      else if (ch === ")") depth -= 1;
     }
   }
+  for (const match of text.matchAll(/^ {0,3}\[[^\]\n]+\]:[ \t]*<?(https?:\/\/[^\s<>]+)/gim)) urls.push(match[1]);
   return urls;
 }
 
-export function validateResult(raw: unknown, sources: InformationSource[], attempts: InformationAttempt[]): TaskResult {
+function sameUrlKey(url: string): string {
+  try { return informationUrl(url); } catch { return url; }
+}
+/**
+ * Plain URLs in the prose that were neither read nor supplied in the conversation. They are not
+ * citations, so they are reported instead of rejecting the answer.
+ */
+export function unreadUrls(text: string, sources: readonly InformationSource[], conversation: string): string[] {
+  const known = new Set(sources.filter((s) => s.readAttemptId).map((s) => sameUrlKey(s.url)));
+  let prose = stripCodeBlocksAndSpans(text);
+  for (const url of extractMarkdownCitationUrls(prose)) prose = prose.replace(url, " ");
+  const found = new Set<string>();
+  for (const [raw] of prose.matchAll(/https?:\/\/[^\s<>"'`|\]]+/gi)) {
+    let url = raw.replace(/[.,;:!?*_]+$/, "");
+    while (url.endsWith(")") && url.split(")").length > url.split("(").length) url = url.slice(0, -1).replace(/[.,;:!?*_]+$/, "");
+    if (!known.has(sameUrlKey(url)) && !conversation.includes(url)) found.add(url);
+  }
+  return [...found];
+}
+
+export function validateResult(raw: unknown, sources: InformationSource[], attempts: InformationAttempt[], needIds: readonly string[] = []): TaskResult {
   const o = object(raw);
   keys(o, ["text", "sourceIds", "currentCheckSourceIds"]);
   const result = { text: string(o.text), sourceIds: strings(o.sourceIds), currentCheckSourceIds: strings(o.currentCheckSourceIds) };
@@ -187,7 +201,10 @@ export function validateResult(raw: unknown, sources: InformationSource[], attem
   for (const url of extractMarkdownCitationUrls(prose)) {
     if (!result.sourceIds.some((sid) => informationUrl(sources.find((s) => s.id === sid)!.url) === informationUrl(url))) throw new Error("Contract: citation URL missing read reference");
   }
-  for (const match of prose.matchAll(/\b[A-Za-z][A-Za-z0-9_-]*:S\d+\b/g)) {
+  const knownNeeds = new Set([...needIds, ...sources.map((s) => s.evidenceNeedId)]);
+  for (const match of prose.matchAll(/\b([A-Za-z][A-Za-z0-9_-]*):S\d+\b/g)) {
+    // "Galaxy:S24" only looks like a source ID; the prefix must name an evidence need.
+    if (!knownNeeds.has(match[1]) && !/^E\d+$/.test(match[1])) continue;
     if (!result.sourceIds.includes(match[0])) throw new Error("Contract: uncited source ID");
   }
   return result;
@@ -196,8 +213,19 @@ export type NextStep = { action: "SEARCH"; taskId: string; evidenceNeedId: strin
   | { action: "READ"; taskId: string; evidenceNeedId: string; url: string; reason: string }
   | { action: "RESPOND"; answer: string; sourceIds: string[]; currentCheckSourceIds: string[]; complete: boolean };
 export interface Proposal { tasks?: Task[]; evaluations: unknown[]; nextStep: NextStep }
+/** Models without a JSON mode often wrap the object in a Markdown fence. */
+function parseModelJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    // Greedy up to the last fence, because the JSON strings may contain fences themselves.
+    const fenced = /```(?:json)?\s*(\{[\s\S]*\})\s*```/i.exec(text);
+    if (!fenced) throw error;
+    return JSON.parse(fenced[1]);
+  }
+}
 export function parseProposal(text: string, initial: boolean): Proposal {
-  const o = object(JSON.parse(text));
+  const o = object(parseModelJson(text));
   keys(o, initial ? ["tasks", "evaluations", "nextStep"] : ["evaluations", "nextStep"]);
   const step = object(o.nextStep);
   let nextStep: NextStep;
@@ -267,7 +295,7 @@ export function applyEvaluations(tasks: Task[], evaluations: unknown[], sources:
       if (target.status !== "blocked") target.status = sufficient ? "sufficient" : "open";
     }
     task.unresolved = strings(o.unresolved);
-    task.result = o.result === null ? null : validateResult(o.result, sources, attempts);
+    task.result = o.result === null ? null : validateResult(o.result, sources, attempts, updated.flatMap((t) => t.evidenceNeeds.map((e) => e.id)));
     const sufficient = bool(o.sufficient);
     if (sufficient && (
       !task.result || task.unresolved.length ||

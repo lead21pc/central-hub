@@ -12,7 +12,7 @@ import { saveSessions } from "../../bridge/tauriBridge";
 import { CurrentTraceView } from "../../ui/TracePanel";
 import { applyTurnSuccessToSessions } from "../chatInteraction";
 import { validateResult } from "../informationProtocol";
-import { runCentralHubTurn } from "../orchestrator";
+import { MAX_MODEL_SOURCE_CHARS, runCentralHubTurn } from "../orchestrator";
 import {
   areSessionsEquivalent,
   compactSessionForPersistence,
@@ -289,18 +289,26 @@ describe("Tranche D — H1b model payload and H1c persistence containment", () =
     const openAccepted = openLast.slice(openLast.indexOf(marker) + marker.length);
     const compactedAccepted = compactedLast.slice(compactedLast.indexOf(marker) + marker.length);
 
-    expect(compactedAccepted.length).toBeLessThan(openAccepted.length * 0.55);
+    // Page text is bounded however many pages were read; metadata and escaping add little.
+    expect(openAccepted.length).toBeLessThan(MAX_MODEL_SOURCE_CHARS * 1.1);
+    expect(compactedAccepted.length).toBeLessThan(MAX_MODEL_SOURCE_CHARS * 1.1);
 
     const parsedState = JSON.parse(compactedAccepted) as {
       tasks: Array<{ evidenceNeeds: Array<{ id: string; findings: Array<{ conditions: string[]; support: string }> }> }>;
-      sources: Array<{ id: string; evidenceNeedId: string; url: string; readLevel: string; readAttemptId?: string; content?: string }>;
+      sources: Array<{ id: string; evidenceNeedId: string; url: string; readLevel: string; readAttemptId?: string; content?: string; contentNote?: string }>;
     };
     const e1Sources = parsedState.sources.filter((s) => s.evidenceNeedId === "E1");
     const e2Sources = parsedState.sources.filter((s) => s.evidenceNeedId === "E2");
     expect(e1Sources).toHaveLength(6);
     expect(e2Sources).toHaveLength(6);
     expect(e1Sources.every((s) => s.content === undefined && Boolean(s.url) && Boolean(s.readAttemptId))).toBe(true);
-    expect(e2Sources.every((s) => typeof s.content === "string" && s.content.length >= 79_900)).toBe(true);
+    // The latest page stays complete; older pages share the rest and say that they were shortened.
+    expect(e2Sources.at(-1)!.content!.length).toBeGreaterThanOrEqual(79_900);
+    expect(e2Sources.at(-1)!.contentNote).toBeUndefined();
+    for (const s of e2Sources.slice(0, -1)) {
+      expect(s.content!.length).toBeGreaterThan(30_000);
+      expect(s.contentNote).toContain(`first ${s.content!.length} of`);
+    }
     expect(parsedState.tasks[0].evidenceNeeds[0].findings[0]).toMatchObject({
       support: "supported",
       conditions: ["Condition A"],

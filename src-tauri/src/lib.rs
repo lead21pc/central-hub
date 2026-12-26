@@ -201,7 +201,19 @@ impl Drop for WindowStatePersister {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // Two processes on the same data directory would overwrite each other's history. An overridden
+    // directory is a separate profile, so it may run next to the normal application.
+    if !storage::has_app_data_dir_override() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }));
+    }
+    builder
         .manage(ActiveRequests::new())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -236,6 +248,7 @@ pub fn run() {
                         let maximized = win_ref.is_maximized().unwrap_or(false);
                         let size = win_ref.inner_size().ok().map(|s| (s.width, s.height));
                         persister.flush_now(size, maximized);
+                        storage::wait_for_running_save();
                     }
                     _ => {}
                 });
@@ -252,6 +265,7 @@ pub fn run() {
             storage::save_settings,
             storage::load_sessions,
             storage::save_sessions,
+            storage::preserve_sessions_copy,
             storage::load_usage_ledger,
             storage::save_usage_ledger,
             storage::read_import_file,

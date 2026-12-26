@@ -1,10 +1,13 @@
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
@@ -13,6 +16,40 @@ use zeroize::Zeroizing;
 const KEYRING_SERVICE: &str = "com.centralhub.app";
 const MAX_IMPORT_BYTES: u64 = 64 * 1024 * 1024; // 64 MB safety cap
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+/// Sequence number of the last successful save per file. Storage commands run on worker threads, so
+/// this also serializes them.
+static LAST_SAVED: Mutex<BTreeMap<&'static str, u64>> = Mutex::new(BTreeMap::new());
+
+fn lock_storage() -> MutexGuard<'static, BTreeMap<&'static str, u64>> {
+    LAST_SAVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Run `write` unless a newer save of the same file already succeeded.
+fn save_in_order(
+    file_name: &'static str,
+    seq: u64,
+    write: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let mut last_saved = lock_storage();
+    if last_saved.get(file_name).is_some_and(|last| *last >= seq) {
+        return Ok(());
+    }
+    write()?;
+    last_saved.insert(file_name, seq);
+    Ok(())
+}
+
+/// Load after any running save. A page that just (re)started begins a new sequence.
+fn load_in_order<T>(file_name: &'static str, load: impl FnOnce() -> T) -> T {
+    let mut last_saved = lock_storage();
+    last_saved.remove(file_name);
+    load()
+}
+
+/// Block until a running save has finished, so closing the window does not cut it off.
+pub fn wait_for_running_save() {
+    drop(lock_storage());
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExpectedJsonKind {
@@ -52,6 +89,10 @@ fn resolve_app_data_dir_override() -> Option<PathBuf> {
     } else {
         Some(PathBuf::from(trimmed))
     }
+}
+
+pub fn has_app_data_dir_override() -> bool {
+    resolve_app_data_dir_override().is_some()
 }
 
 fn app_data_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -576,37 +617,72 @@ pub fn get_app_data_dir(app: AppHandle) -> Result<String, String> {
     Ok(dir.to_string_lossy().to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn load_settings(app: AppHandle) -> Result<PersistedLoadResult, String> {
     let dir = app_data_path(&app)?;
-    load_json_with_recovery_inner(&dir, "settings.json", ExpectedJsonKind::Object)
+    load_in_order("settings.json", || {
+        load_json_with_recovery_inner(&dir, "settings.json", ExpectedJsonKind::Object)
+    })
 }
 
-#[tauri::command]
-pub fn save_settings(app: AppHandle, settings_json: String) -> Result<(), String> {
+#[tauri::command(async)]
+pub fn save_settings(app: AppHandle, settings_json: String, seq: u64) -> Result<(), String> {
     let clean = strip_utf8_bom(&settings_json);
     validate_no_plaintext_keys(clean)?;
     if !is_valid_json_kind(clean, ExpectedJsonKind::Object) {
         return Err("settings.json configuration must be a valid JSON object.".to_string());
     }
     let path = app_data_path(&app)?.join("settings.json");
-    atomic_write_with_backup(&path, clean, Some(ExpectedJsonKind::Object))
+    save_in_order("settings.json", seq, || {
+        atomic_write_with_backup(&path, clean, Some(ExpectedJsonKind::Object))
+    })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn load_sessions(app: AppHandle) -> Result<PersistedLoadResult, String> {
     let dir = app_data_path(&app)?;
-    load_json_with_recovery_inner(&dir, "sessions.json", ExpectedJsonKind::Array)
+    load_in_order("sessions.json", || {
+        load_json_with_recovery_inner(&dir, "sessions.json", ExpectedJsonKind::Array)
+    })
 }
 
-#[tauri::command]
-pub fn save_sessions(app: AppHandle, sessions_json: String) -> Result<(), String> {
+/// Keep sessions.json (or the backup it was loaded from) under a name derived from its content,
+/// so repeated starts do not pile up copies.
+pub fn preserve_sessions_copy_in_dir(dir: &Path) -> Result<String, String> {
+    let primary = dir.join("sessions.json");
+    let source = if primary.is_file() {
+        primary
+    } else {
+        backup_path_for(&primary)
+    };
+    let content = read_to_string_with_retry(&source).map_err(|e| e.to_string())?;
+    let digest = Sha256::digest(content.as_bytes());
+    let id: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
+    let name = format!("sessions.skipped.{id}.json");
+    let target = dir.join(&name);
+    if !target.is_file() {
+        write_temp_and_replace(&target, &content)?;
+    }
+    Ok(name)
+}
+
+#[tauri::command(async)]
+pub fn preserve_sessions_copy(app: AppHandle) -> Result<String, String> {
+    let dir = app_data_path(&app)?;
+    let _guard = lock_storage();
+    preserve_sessions_copy_in_dir(&dir)
+}
+
+#[tauri::command(async)]
+pub fn save_sessions(app: AppHandle, sessions_json: String, seq: u64) -> Result<(), String> {
     let clean = strip_utf8_bom(&sessions_json);
     if !is_valid_json_kind(clean, ExpectedJsonKind::Array) {
         return Err("Conversation history JSON must be a valid JSON array.".to_string());
     }
     let path = app_data_path(&app)?.join("sessions.json");
-    atomic_write_with_backup(&path, clean, Some(ExpectedJsonKind::Array))
+    save_in_order("sessions.json", seq, || {
+        atomic_write_with_backup(&path, clean, Some(ExpectedJsonKind::Array))
+    })
 }
 
 fn is_non_negative_json_number(v: &Value) -> bool {
@@ -730,16 +806,16 @@ pub fn save_usage_ledger_inner(dir: &Path, ledger_json: &str) -> Result<(), Stri
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn load_usage_ledger(app: AppHandle) -> Result<PersistedLoadResult, String> {
     let dir = app_data_path(&app)?;
-    load_usage_ledger_inner(&dir)
+    load_in_order("usage.json", || load_usage_ledger_inner(&dir))
 }
 
-#[tauri::command]
-pub fn save_usage_ledger(app: AppHandle, ledger_json: String) -> Result<(), String> {
+#[tauri::command(async)]
+pub fn save_usage_ledger(app: AppHandle, ledger_json: String, seq: u64) -> Result<(), String> {
     let dir = app_data_path(&app)?;
-    save_usage_ledger_inner(&dir, &ledger_json)
+    save_in_order("usage.json", seq, || save_usage_ledger_inner(&dir, &ledger_json))
 }
 
 fn validate_dialog_extension(path: &Path, allowed_exts: &[&str]) -> Result<String, String> {
@@ -789,12 +865,12 @@ pub fn write_export_file_inner(path: &Path, content: &str) -> Result<(), String>
     atomic_write(path, content)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_import_file(path: String) -> Result<String, String> {
     read_import_file_inner(Path::new(path.trim()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn write_export_file(path: String, content: String) -> Result<(), String> {
     write_export_file_inner(Path::new(path.trim()), &content)
 }
@@ -1002,6 +1078,53 @@ mod tests {
         assert_eq!(fs::read_to_string(&bak).unwrap(), r#"[{"id":"v1"}]"#);
         assert_eq!(fs::read_to_string(&target).unwrap(), r#"[{"id":"v3"}]"#);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn older_save_never_replaces_a_newer_one_but_still_runs_after_a_failure() {
+        let log = std::cell::RefCell::new(Vec::new());
+        let save = |seq: u64, ok: bool| {
+            save_in_order("ordering-test.json", seq, || {
+                log.borrow_mut().push(seq);
+                if ok { Ok(()) } else { Err("disk full".to_string()) }
+            })
+        };
+        assert!(save(12, false).is_err());
+        assert!(save(10, true).is_ok(), "older data is better than none after a failure");
+        assert!(save(13, true).is_ok());
+        assert!(save(11, true).is_ok(), "superseded save reports success");
+        assert_eq!(*log.borrow(), vec![12, 10, 13]);
+
+        // A reloaded page may start with lower numbers.
+        load_in_order("ordering-test.json", || ());
+        assert!(save(1, true).is_ok());
+        assert_eq!(log.borrow().last(), Some(&1));
+    }
+
+    #[test]
+    fn preserved_sessions_copy_survives_later_saves_and_is_not_duplicated() {
+        let dir = std::env::temp_dir().join(format!(
+            "central_hub_preserve_{}_{}",
+            std::process::id(),
+            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let original = r#"[{"id":"damaged"}]"#;
+        fs::write(dir.join("sessions.json"), original).unwrap();
+
+        let name = preserve_sessions_copy_in_dir(&dir).unwrap();
+        assert_eq!(preserve_sessions_copy_in_dir(&dir).unwrap(), name);
+        for content in ["[1]", "[2]"] {
+            atomic_write_with_backup(&dir.join("sessions.json"), content, Some(ExpectedJsonKind::Array))
+                .unwrap();
+        }
+        assert_eq!(fs::read_to_string(dir.join(&name)).unwrap(), original);
+        let copies = fs::read_dir(&dir)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains("skipped"))
+            .count();
+        assert_eq!(copies, 1);
         let _ = fs::remove_dir_all(&dir);
     }
 
