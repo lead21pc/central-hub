@@ -248,6 +248,7 @@ pub fn run() {
                         let maximized = win_ref.is_maximized().unwrap_or(false);
                         let size = win_ref.inner_size().ok().map(|s| (s.width, s.height));
                         persister.flush_now(size, maximized);
+                        storage::wait_for_running_save();
                     }
                     _ => {}
                 });

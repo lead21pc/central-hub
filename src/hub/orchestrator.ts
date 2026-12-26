@@ -1,5 +1,5 @@
 import { APPLICATION_CONTEXT, SPECIALISTS } from "./applicationContext";
-import { applyEvaluations, informationUrl, INITIAL_PROPOSAL_SCHEMA, RESEARCH_PROPOSAL_SCHEMA, parseProposal, PROTOCOL, validateResult, type Proposal } from "./informationProtocol";
+import { applyEvaluations, informationUrl, INITIAL_PROPOSAL_SCHEMA, RESEARCH_PROPOSAL_SCHEMA, parseProposal, PROTOCOL, unreadUrls, validateResult, type Proposal } from "./informationProtocol";
 import type { InformationAttempt, InformationSource, Task } from "./taskState";
 import { resolveActiveHistory, type HistoryContextPolicy, type HistoryMessage } from "./historyContext";
 import { parseUserDirectives } from "./directiveParser";
@@ -116,7 +116,7 @@ export async function runCentralHubTurn(input: RunTurnInput): Promise<RunTurnRes
   const directives = parseUserDirectives(input.userText), authoring = directives.authoring;
   const active = authoring ? { history: authoring.form === "/AT" ? [] : input.history, mode: undefined }
     : resolveActiveHistory(input.history, input.historyContext);
-  const warnings: string[] = [...directives.searchWarnings, ...("warning" in active && active.warning ? [active.warning] : [])];
+  const warnings: string[] = [...(directives.authoringRejectedReason ? [directives.authoringRejectedReason] : []), ...directives.searchWarnings, ...("warning" in active && active.warning ? [active.warning] : [])];
   const messages: ModelMessage[] = [...active.history.map(({ role, content }) => ({ role, content })), { role: "user", content: input.userText }];
   let actionCount = 0, researchStarted: number | undefined;
   const needCounts = new Map<string, number>();
@@ -250,7 +250,7 @@ export async function runCentralHubTurn(input: RunTurnInput): Promise<RunTurnRes
             throw new Error(`Contract: dependencies are not complete yet (${incompleteDeps.join(", ")}); complete dependencies before dispatching actions for ${task.id}.`);
           }
         } else if (!updated.some((t) => t.specialistContributions.some((s) => !applied.get(t.id)?.has(s)))) {
-          const result = validateResult({ text: step.answer, sourceIds: step.sourceIds, currentCheckSourceIds: step.currentCheckSourceIds }, sources, attempts);
+          const result = validateResult({ text: step.answer, sourceIds: step.sourceIds, currentCheckSourceIds: step.currentCheckSourceIds }, sources, attempts, updated.flatMap((t) => t.evidenceNeeds.map((e) => e.id)));
           // A direct answer is itself a semantic result proposal. Do not require a
           // redundant evaluation object for a single task with no open requirements.
           const single = updated.length === 1 ? updated[0] : undefined;
@@ -378,6 +378,8 @@ export async function runCentralHubTurn(input: RunTurnInput): Promise<RunTurnRes
       }
       if (step.action === "RESPOND") {
         checkCancel();
+        const unread = unreadUrls(step.answer, sources, messages.map((m) => m.content).join("\n"));
+        if (unread.length) warnings.push(`The answer mentions URLs that were not read in this turn: ${unread.join(", ")}`);
         input.onDelta?.(step.answer);
         input.onPhase?.("done", "Done");
         return { answer: step.answer, trace: trace() };

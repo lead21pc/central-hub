@@ -612,9 +612,6 @@ export function SettingsModal({ settings, onSave, onLanguageChange, onClose }: P
                 <div className="field-row" style={{ flexWrap: "wrap", gap: 6 }}>
                   <span className="chip">{selectedCaps.networkBoundary}</span>
                   <span className="chip">
-                    Streaming: {selectedCaps.supportsStreaming ? t("Bật") : t("Tắt")}
-                  </span>
-                  <span className="chip">
                     JSON Schema: {selectedCaps.supportsJsonSchema ? "Strict" : selectedCaps.supportsJsonMode ? "JSON Object" : "Prompt"}
                   </span>
                   <span className="chip">
@@ -722,12 +719,6 @@ export function SettingsModal({ settings, onSave, onLanguageChange, onClose }: P
                       <label>
                         <input
                           type="checkbox"
-                          checked={selectedProfile.streaming}
-                          onChange={(e) => updateSelectedProfile({ streaming: e.target.checked })}
-                        />{" "}{t("Streaming chữ trực tiếp")}{" "}</label>
-                      <label>
-                        <input
-                          type="checkbox"
                           checked={selectedProfile.supportsJsonMode}
                           onChange={(e) =>
                             updateSelectedProfile({ supportsJsonMode: e.target.checked })
@@ -737,20 +728,6 @@ export function SettingsModal({ settings, onSave, onLanguageChange, onClose }: P
                   </>
                 ) : (
                   <div className="checkbox-row">
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={selectedProfile.streaming}
-                        onChange={(e) => updateSelectedProfile({ streaming: e.target.checked })}
-                      />{" "}{t("Streaming chữ trực tiếp")}{" "}</label>
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={selectedProfile.supportsTemperature}
-                        onChange={(e) =>
-                          updateSelectedProfile({ supportsTemperature: e.target.checked })
-                        }
-                      />{" "}{t("Hỗ trợ temperature")}{" "}</label>
                     <label>
                       <input
                         type="checkbox"
@@ -903,7 +880,7 @@ export function SettingsModal({ settings, onSave, onLanguageChange, onClose }: P
                   }))
                 }
               >
-                <option value="">{t("Tự động chọn API profile đầu tiên")}</option>
+                <option value="">{t("Chưa chọn (không chuyển sang API)")}</option>
                 {apiProfiles.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name} ({p.model || t("chưa đặt model")})

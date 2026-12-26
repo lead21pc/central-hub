@@ -761,14 +761,10 @@ export function App() {
     const aisCfg = { ...DEFAULT_AIS_SETTINGS, ...(settings.ais ?? {}) };
     const fallbackCfg = { ...DEFAULT_FALLBACK_SETTINGS, ...(settings.fallback ?? {}) };
 
-    const fallbackApiProfile =
-      (fallbackCfg.apiProfileId
-        ? settings.profiles.find(
-            (p) => p.id === fallbackCfg.apiProfileId && p.kind === "openai-compatible"
-          )
-        : null) ??
-      settings.profiles.find((p) => p.kind === "openai-compatible") ??
-      null;
+    // Fallback sends the conversation to another provider, so only a profile the user chose qualifies.
+    const fallbackApiProfile = settings.profiles.find(
+      (p) => p.id === fallbackCfg.apiProfileId && p.kind === "openai-compatible"
+    );
     const fallbackApiAdapter = fallbackApiProfile
       ? createModelAdapter(fallbackApiProfile, transports)
       : null;

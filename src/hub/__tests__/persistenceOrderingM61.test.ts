@@ -41,7 +41,7 @@ describe("M6.1A BUG-5 — component risk vs synchronous native-command fixture",
         const raw = (args as { sessionsJson: string }).sessionsJson;
         const index = observedPayloads.length;
         observedPayloads.push(raw);
-        // The production Rust command is synchronous: validation/write completes before reply.
+        // The production Rust command writes before it replies and skips a save older than the last one.
         // This disk fixture does NOT claim to exercise WebView IPC or Rust itself.
         expect(Array.isArray(JSON.parse(raw))).toBe(true);
         const temp = join(dir, `sessions-${index}.tmp`);

@@ -233,6 +233,13 @@ export async function writeExportFile(path: string, content: string): Promise<vo
   await invoke<void>("write_export_file", { path, content });
 }
 
+let lastWriteSeq = 0;
+/** Native saves run on worker threads; the sequence keeps an older save from replacing a newer one. */
+function nextWriteSeq(): number {
+  lastWriteSeq = Math.max(lastWriteSeq + 1, Date.now());
+  return lastWriteSeq;
+}
+
 export async function loadSettingsEnvelope(): Promise<PersistedLoadEnvelope> {
   return invoke<PersistedLoadEnvelope>("load_settings");
 }
@@ -252,7 +259,7 @@ export async function loadSettings(): Promise<AppSettings | null> {
 }
 
 export async function saveSettings(settings: AppSettings): Promise<void> {
-  await invoke<void>("save_settings", { settingsJson: JSON.stringify(settings, null, 2) });
+  await invoke<void>("save_settings", { settingsJson: JSON.stringify(settings, null, 2), seq: nextWriteSeq() });
 }
 
 export async function loadSessions(): Promise<ChatSession[]> {
@@ -265,6 +272,7 @@ export async function loadSessions(): Promise<ChatSession[]> {
 export async function saveSessions(sessions: ChatSession[]): Promise<void> {
   await invoke<void>("save_sessions", {
     sessionsJson: JSON.stringify(sessions.map(compactSessionForPersistence)),
+    seq: nextWriteSeq(),
   });
 }
 
@@ -413,5 +421,5 @@ export async function loadUsageLedgerEnvelope(): Promise<PersistedLoadEnvelope> 
   return invoke<PersistedLoadEnvelope>("load_usage_ledger");
 }
 export async function saveUsageLedger(ledger: import("../hub/usageLedger").UsageLedger): Promise<void> {
-  await invoke("save_usage_ledger", { ledgerJson: JSON.stringify(ledger) });
+  await invoke("save_usage_ledger", { ledgerJson: JSON.stringify(ledger), seq: nextWriteSeq() });
 }

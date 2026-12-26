@@ -22,5 +22,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "proce
 futures-util = "0.3"
 keyring = { version = "3", features = ["windows-native"] }
 sha2 = "0.10"
+encoding_rs = "0.8"
 zeroize = "1"
 tauri-plugin-single-instance = "2"

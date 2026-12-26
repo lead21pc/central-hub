@@ -13,7 +13,7 @@ import type { ModelAdapter,ModelRequest } from "../../adapters/types";
 import type { AisTransport } from "../../ais/types";
 import { APPLICATION_CONTEXT,SPECIALISTS } from "../applicationContext";
 import { INFORMATION_LIMITS,limitSourceContent,MAX_MODEL_SOURCE_CHARS,rateLimitDelayMs,runCentralHubTurn,type RunTurnInput } from "../orchestrator";
-import { applyEvaluations,parseProposal,parseTasks,validateResult,INITIAL_PROPOSAL_SCHEMA,RESEARCH_PROPOSAL_SCHEMA } from "../informationProtocol";
+import { applyEvaluations,parseProposal,parseTasks,unreadUrls,validateResult,INITIAL_PROPOSAL_SCHEMA,RESEARCH_PROPOSAL_SCHEMA } from "../informationProtocol";
 import { DEFAULT_APP_SETTINGS,createNewSession,exportSessionsToJson,parseAndMergeImportedSessions } from "../persistence";
 
 const profile = DEFAULT_APP_SETTINGS.profiles[0];
@@ -819,6 +819,40 @@ describe("M2 citation URL parsing", () => {
     expect(multi.sourceIds).toEqual(["E1:S1", "E1:S2", "E1:S4"]);
   });
 
+  it("rejects unread URLs in titled, angle-bracket and reference-style links", () => {
+    const source = makeReadSource("E1:S1", "https://example.com/a");
+    const check = (text: string) => validateResult(result(text, ["E1:S1"]), [source], attempts);
+    for (const link of [
+      '[x](https://other.example/ "Title")', "[x]( https://other.example/ 'Title' )", "[x](<https://other.example/>)",
+      "See [x][1].\n\n[1]: https://other.example/", "[1]: <https://other.example/> \"Title\"",
+    ]) {
+      expect(() => check(link), link).toThrow(/citation URL missing read reference/);
+      expect(check(link.replace("other.example/", "example.com/a")).sourceIds).toEqual(["E1:S1"]);
+    }
+  });
+  it("treats only evidence-need prefixes as source IDs", () => {
+    const text = "Galaxy:S24 costs more than Galaxy:S23.";
+    expect(validateResult(result(text), [], []).text).toBe(text);
+    expect(() => validateResult(result("Fact E1:S9"), [], [])).toThrow(/uncited source ID/);
+    expect(() => validateResult(result("Fact price:S1"), [], [], ["price"])).toThrow(/uncited source ID/);
+  });
+  it("reports plain URLs that were neither read nor supplied, without rejecting the answer", async () => {
+    const read = makeReadSource("E1:S1", "https://en.wikipedia.org/wiki/Rust_(programming_language)");
+    expect(unreadUrls(`[Rust](${read.url}), ${read.url}, (${read.url}). \`https://code.example/\``, [read], "")).toEqual([]);
+    expect(unreadUrls("See https://new.example/a_(b), <https://auto.example/> and https://user.example/x.", [read], "Open https://user.example/x"))
+      .toEqual(["https://new.example/a_(b)", "https://auto.example/"]);
+
+    const m = model([{ tasks: [task([])], evaluations: [evaluation()], nextStep: respond(true, "Try https://unread.example/.") }]);
+    const r = await runCentralHubTurn(input(m.adapter));
+    expect(r.answer).toBe("Try https://unread.example/.");
+    expect(r.trace.warnings).toEqual(["The answer mentions URLs that were not read in this turn: https://unread.example/"]);
+  });
+  it("warns when an Authoring directive is not exact instead of ignoring it silently", async () => {
+    const m = model([{ tasks: [task([])], evaluations: [evaluation()], nextStep: respond() }]);
+    const r = await runCentralHubTurn(input(m.adapter, { userText: "/AT \nWrite a prompt" }));
+    expect(r.trace.authoringForm).toBeNull();
+    expect(r.trace.warnings).toEqual([expect.stringContaining("Invalid Authoring syntax")]);
+  });
   it("M2-E: handles malformed/unbalanced links without crashing and still rejects uncited URLs with parentheses", () => {
     const balancedUrl = "https://en.wikipedia.org/wiki/Rust_(programming_language)";
     const source = makeReadSource("E1:S1", balancedUrl);
