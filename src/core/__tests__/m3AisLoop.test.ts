@@ -208,6 +208,20 @@ describe("M3 loop: search, read once, quoted findings only", () => {
     expect(assessClaim(nothing, claimId)?.verdict).toBe("INSUFFICIENT");
   });
 
+  it("0.3.1: in VERIFY the first line is also the claim that gets a verdict", async () => {
+    let c = addEntry(emptyCase("verify", NOW, reg), "Ace Lightning từng chiếu trên Disney Channel", NOW);
+    expect(c.taskSpec.objective).toBe("Ace Lightning từng chiếu trên Disney Channel");
+    expect(c.claims).toEqual([expect.objectContaining({ text: "Ace Lightning từng chiếu trên Disney Channel", verdict: "UNCHECKED" })]);
+    const claimId = c.claims[0]!.id;
+    const web: Web = { pages: { "https://c.example/asia": OTHER }, search: {} };
+    const { s, calls } = services(web, () => ({ findings: [{ text: "Lịch Disney Channel Asia 2004 không có phim này.", quote: "The lightning hero series is not listed in its schedule for that year.", claimId, relation: "contradicts" }] }));
+    c = await run(addEntry(c, "https://c.example/asia", NOW), s, "read-page");
+    c = await run(c, s, "extract-findings");
+    expect(calls[0]!.input).toContain(claimId);
+    expect(c.claims.find((x) => x.id === claimId)!.verdict).toBe("FALSE");
+    expect(addEntry(emptyCase("research", NOW, reg), "Câu hỏi", NOW).claims).toEqual([]);
+  });
+
   it("finds counterevidence and sources of another origin for a claim", async () => {
     const web: Web = { pages: {}, search: {
       c1: [{ title: "Myth", url: "https://debunk.example/ace", description: "" }],

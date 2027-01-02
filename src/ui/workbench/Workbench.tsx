@@ -75,8 +75,13 @@ export function addEntry(c: Case, text: string, now: string): Case {
   if (c.niche === "shopping" || c.niche === "food") {
     return { ...c, taskSpec: { ...c.taskSpec, conditions: [...c.taskSpec.conditions, { id: `k_${n}`, text: t, strength: "SOFT" }] }, updatedAt: now };
   }
-  if (!c.taskSpec.objective) return { ...c, title: t.slice(0, 80), taskSpec: { ...c.taskSpec, objective: t }, updatedAt: now };
-  return { ...c, claims: [...c.claims, { id: `cl_${n}`, text: t, verdict: "UNCHECKED", quoteIds: [] }], updatedAt: now };
+  const claim = { id: `cl_${n}`, text: t, verdict: "UNCHECKED" as const, quoteIds: [] };
+  if (!c.taskSpec.objective) {
+    // In VERIFY the first line is the statement to check, so it is also the first claim that gets a verdict.
+    const claims = c.niche === "verify" ? [...c.claims, claim] : c.claims;
+    return { ...c, title: t.slice(0, 80), taskSpec: { ...c.taskSpec, objective: t }, claims, updatedAt: now };
+  }
+  return { ...c, claims: [...c.claims, claim], updatedAt: now };
 }
 
 /** Record the user's answer to a narrowing question. The answer becomes a new clue; no clue is edited. */
