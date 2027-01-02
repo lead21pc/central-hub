@@ -7,7 +7,7 @@ import { LocalPageStore } from "./core/read/pageStore";
 import { safeFetchWebPage } from "./bridge/tauriBridge";
 import { createPageReader } from "./sources/pageReader";
 import { sampleCases } from "./niches/fixtures";
-import { legacyAskViaTauri, runLegacyTurnViaTauri } from "./transforms/legacyAskService";
+import { legacyAskViaTauri, listProfilesViaTauri, runLegacyTurnViaTauri } from "./transforms/legacyAskService";
 import { DEFAULT_CAP_USD } from "./core/steps/engine";
 import type { RunTurn } from "./measure/baseline";
 import { MeasurePanel } from "./ui/measure/MeasurePanel";
@@ -58,7 +58,10 @@ export function Root() {
   const store = useMemo(() => new JsonLocalCaseStore(window.localStorage), []);
   const services = useMemo<Services>(() => ({ pages, ...(inTauri() ? { legacyAsk: legacyAskViaTauri, readPage } : {}) }), [pages, readPage]);
   const cases = useMemo(() => sampleCases(), []);
-  const runTurn = useMemo<RunTurn | undefined>(() => (inTauri() ? async (q, signal) => runLegacyTurnViaTauri(q, "baseline", signal, DEFAULT_CAP_USD) : undefined), []);
+  const runTurn = useMemo<RunTurn | undefined>(() => (inTauri()
+    ? async (q, signal, profileId) => runLegacyTurnViaTauri(q, { sessionId: "baseline", signal, capUsd: DEFAULT_CAP_USD, profileId, requirePrice: true })
+    : undefined), []);
+  const listProfiles = useMemo(() => (inTauri() ? listProfilesViaTauri : undefined), []);
   const [lang, setLang] = useState<UiLanguage>(initialLanguage);
   const changeLang = (l: UiLanguage) => {
     setLang(l);
@@ -81,7 +84,7 @@ export function Root() {
           <Workbench registry={registry} services={services} initialCases={cases} store={store} />
         </div>
         <div className="ais-tab-body ais-measure-tab" hidden={tab !== "measure"}>
-          <MeasurePanel runTurn={runTurn} storage={window.localStorage} appVersion={APP_VERSION} />
+          <MeasurePanel runTurn={runTurn} listProfiles={listProfiles} storage={window.localStorage} appVersion={APP_VERSION} />
         </div>
         {chatMounted ? <div className="ais-tab-body ais-chat-tab" hidden={tab !== "chat"}><App uiLanguage={lang} onUiLanguageChange={changeLang} /></div> : null}
       </div>

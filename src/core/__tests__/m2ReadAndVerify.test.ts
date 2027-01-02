@@ -6,7 +6,9 @@ import type { AisTransport } from "../../ais/types";
 import { DEFAULT_APP_SETTINGS } from "../../hub/persistence";
 import { runCentralHubTurn } from "../../hub/orchestrator";
 import type { CurrentTurnTrace } from "../../hub/types";
-import { analyzeTrace, reportMarkdown, runBaseline, summarizeTurn } from "../../measure/baseline";
+import { analyzeTrace, checkableTokens, reportMarkdown, runBaseline, summarizeTurn } from "../../measure/baseline";
+import { modelCostUsd } from "../pricing";
+import { pickDefaultProfile } from "../../ui/measure/MeasurePanel";
 import { BASELINE_CASES } from "../../measure/baselineCases";
 import { createPageReader } from "../../sources/pageReader";
 import { CurrentTraceView } from "../../ui/TracePanel";
@@ -209,35 +211,36 @@ describe("old pipeline trace", () => {
   });
 });
 
-describe("baseline measurement", () => {
-  const trace = (): CurrentTurnTrace => ({
-    turnId: "t", startedAt: NOW, elapsedMs: 1000, historyMessageCount: 0, historyPayloadBytes: 0, mainProfileName: "p", mainModel: "gpt-6.1-terra",
-    authoringForm: null, fallbacks: [], warnings: [], blockers: [],
-    totalUsage: { inputTokens: 50_000, outputTokens: 2_000, totalTokens: 52_000 },
-    ais: {
-      status: "EXECUTED", executor: "information_transport", reason: "", requestedSpans: [], semanticScope: "", queries: ["q"], cacheHits: 0, bypassCache: true,
-      supportedFindings: [], conflicts: [], decisiveGaps: [],
-      sources: [
-        { id: "E1:S1", evidenceNeedId: "E1", index: 1, title: "a", url: "https://a.example/", readLevel: "extracted_page", coveragePct: 100, readAttemptId: "t:2", content: "Ace Lightning aired on CBBC from 2002. It has 39 episodes." },
-        { id: "E1:S2", evidenceNeedId: "E1", index: 2, title: "b", url: "https://b.example/", readLevel: "search_snippet_only", snippet: "snippet" },
-        { id: "E1:S3", evidenceNeedId: "E1", index: 3, title: "c", url: "https://c.example/", readLevel: "extracted_page", coveragePct: 40, readAttemptId: "t:3", content: "Disney Channel list. Mark Hollander." },
-      ] as never,
-    },
-    tasks: [{
-      id: "T1", objective: "o", constraints: [], dependencies: [], specialistContributions: [], status: "partial", unresolved: [],
-      result: { text: "r", sourceIds: ["E1:S1", "E1:S9"], currentCheckSourceIds: [] },
-      evidenceNeeds: [{ id: "E1", question: "q", constraints: [], status: "open", findings: [
-        { text: "Ace Lightning aired on Disney Channel in 2002", sourceIds: ["E1:S1"], conditions: [], conflicts: [], gaps: [], support: "supported" },
-        { text: "It was shown widely", sourceIds: ["E1:S2"], conditions: [], conflicts: [], gaps: [], support: "supported" },
-        { text: "Its hero is Mark Hollander", sourceIds: ["E1:S3"], conditions: [], conflicts: [], gaps: [], support: "partial" },
-      ] }],
-    }] as never,
-    informationAttempts: [
-      { id: "t:1", turnId: "t", action: "SEARCH", target: "q", executor: "brave", state: "succeeded" },
-      { id: "t:4", turnId: "t", action: "READ", target: "https://d.example/", executor: "fetch", state: "failed", error: "HTTP 500" },
-    ],
-  });
+const trace = (): CurrentTurnTrace => ({
+  turnId: "t", startedAt: NOW, elapsedMs: 1000, historyMessageCount: 0, historyPayloadBytes: 0, mainProfileName: "p", mainModel: "gpt-6.1-terra",
+  authoringForm: null, fallbacks: [], warnings: [], blockers: [],
+  totalUsage: { inputTokens: 50_000, outputTokens: 2_000, totalTokens: 52_000 },
+  ais: {
+    status: "EXECUTED", executor: "information_transport", reason: "", requestedSpans: [], semanticScope: "", queries: ["q"], cacheHits: 0, bypassCache: true,
+    supportedFindings: [], conflicts: [], decisiveGaps: [],
+    sources: [
+      { id: "E1:S1", evidenceNeedId: "E1", index: 1, title: "a", url: "https://a.example/", readLevel: "extracted_page", coveragePct: 100, readAttemptId: "t:2", content: "Ace Lightning aired on CBBC from 2002. It has 39 episodes." },
+      { id: "E1:S2", evidenceNeedId: "E1", index: 2, title: "b", url: "https://b.example/", readLevel: "search_snippet_only", snippet: "snippet" },
+      { id: "E1:S3", evidenceNeedId: "E1", index: 3, title: "c", url: "https://c.example/", readLevel: "extracted_page", coveragePct: 40, readAttemptId: "t:3", content: "Disney Channel list. Mark Hollander." },
+    ] as never,
+  },
+  tasks: [{
+    id: "T1", objective: "o", constraints: [], dependencies: [], specialistContributions: [], status: "partial", unresolved: [],
+    result: { text: "r", sourceIds: ["E1:S1", "E1:S9"], currentCheckSourceIds: [] },
+    evidenceNeeds: [{ id: "E1", question: "q", constraints: [], status: "open", findings: [
+      { text: "Ace Lightning aired on Disney Channel in 2002", sourceIds: ["E1:S1"], conditions: [], conflicts: [], gaps: [], support: "supported" },
+      { text: "It was shown widely", sourceIds: ["E1:S2"], conditions: [], conflicts: [], gaps: [], support: "supported" },
+      { text: "Its hero is Mark Hollander", sourceIds: ["E1:S3"], conditions: [], conflicts: [], gaps: [], support: "partial" },
+    ] }],
+  }] as never,
+  informationAttempts: [
+    { id: "t:1", turnId: "t", action: "SEARCH", target: "q", executor: "brave", state: "succeeded" },
+    { id: "t:4", turnId: "t", action: "READ", target: "https://d.example/", executor: "fetch", state: "failed", error: "HTTP 500" },
+  ],
+});
 
+
+describe("baseline measurement", () => {
   it("counts each of the four failures from the trace, with what it saw", () => {
     const flags = analyzeTrace("See https://a.example/ and https://made-up.example/page and https://b.example/.", trace());
     const kinds = flags.map((f) => f.kind).sort();
@@ -270,5 +273,43 @@ describe("baseline measurement", () => {
   it("has ten fixed cases with unique ids", () => {
     expect(BASELINE_CASES).toHaveLength(10);
     expect(new Set(BASELINE_CASES.map((c) => c.id)).size).toBe(10);
+  });
+});
+
+describe("0.2.1: fixes from the first real baseline", () => {
+  it("prices gpt-6.1-sol and dated model names, and knows no price for a CLI alias", () => {
+    expect(modelCostUsd("gpt-6.1-sol", 1_000_000, 100_000)).toBeCloseTo(3);
+    expect(modelCostUsd("gpt-6.1-terra-2026-10-01", 1_000_000, 0)).toBeCloseTo(1);
+    expect(modelCostUsd("gpt-6.2-sol", 1_000_000, 0, 1_000_000)).toBeCloseTo(0.1);
+    expect(modelCostUsd("sonnet", 1000, 1000)).toBeNull();
+  });
+
+  it("does not flag Vietnamese capitalised words, negative findings, or URLs with parentheses", () => {
+    // The three F2 flags and the F3 flag of the 2027-01-02 run, all false positives.
+    expect(checkableTokens("Trang Humming Recognition của ACRCloud cho biết cơ sở dữ liệu ngân nga có hơn 1 triệu bài, gồm bài hát tiếng Anh, Trung, Nhật, Pháp, Tây Ban Nha và Bồ Đào Nha.")).toEqual(["1", "Humming Recognition", "ACRCloud"]);
+    expect(checkableTokens("Nội dung trích xuất của trang không có mục nào tên Ace Lightning, kể cả trong các bảng Acquired programming")).toEqual([]);
+    expect(checkableTokens("Trang Open Food Facts của Nutella liệt kê thành phần")).toEqual(["Open Food Facts", "Nutella"]);
+    expect(checkableTokens("Ace Lightning aired on Disney Channel in 2002")).toEqual(["2002", "Ace Lightning", "Disney Channel"]);
+    const t = trace();
+    (t.ais.sources as unknown as Array<{ url: string }>)[0]!.url = "https://en.wikipedia.org/wiki/Numb_(Linkin_Park_song)";
+    const flags = analyzeTrace("Nguồn đã đọc: [Numb (Linkin Park song) - Wikipedia](https://en.wikipedia.org/wiki/Numb_(Linkin_Park_song)).", t);
+    expect(flags.filter((f) => f.kind === "fabricated_source").map((f) => f.detail)).toEqual(["Cited source id E1:S9 is not in the trace."]);
+  });
+
+  it("picks a priced API profile for the baseline, never a CLI main profile", () => {
+    const profiles = [
+      { id: "openai-default", name: "OpenAI-compatible", kind: "openai-compatible", model: "gpt-6.2-sol", isMain: false, priced: true },
+      { id: "ollama-local", name: "Ollama", kind: "openai-compatible", model: "qwen2.5:14b", isMain: false, priced: false },
+      { id: "claude-cli", name: "Claude CLI (Subscription)", kind: "cli-claude", model: "sonnet", isMain: true, priced: false },
+    ];
+    expect(pickDefaultProfile(profiles)).toBe("openai-default");
+    expect(pickDefaultProfile([{ ...profiles[0]!, model: "gpt-6.1-terra", id: "terra" }, profiles[0]!])).toBe("terra");
+    expect(pickDefaultProfile([profiles[2]!])).toBeUndefined();
+  });
+
+  it("names the model and profile in the report", () => {
+    const c = BASELINE_CASES[0]!;
+    const md = reportMarkdown({ id: "r", startedAt: NOW, appVersion: "0.2.1", capUsd: 1, profileName: "OpenAI · gpt-6.1-terra", results: [summarizeTurn(c, "x", trace(), 1000)] });
+    expect(md).toContain("Model: gpt-6.1-terra (profile OpenAI · gpt-6.1-terra)");
   });
 });

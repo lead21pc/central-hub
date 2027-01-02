@@ -10,7 +10,7 @@ import {
   loadUsageLedgerEnvelope,
   saveUsageLedger,
 } from "../bridge/tauriBridge";
-import { modelCostUsd } from "../core/pricing";
+import { modelCostUsd, priceFor } from "../core/pricing";
 import { DEFAULT_CAP_USD } from "../core/steps/engine";
 import type { LegacyAskResult } from "../core/registry";
 import { DEFAULT_AIS_SETTINGS, DEFAULT_FALLBACK_SETTINGS, runCentralHubTurn } from "../hub/orchestrator";
@@ -44,11 +44,47 @@ export function appendUsageRecords(records: readonly UsageRecord[], sessionId: s
  * One turn of the current Central Hub pipeline with the saved main profile and no chat history.
  * The local token budget is checked before sending, and usage is added to the usage ledger.
  */
-export async function runLegacyTurnViaTauri(question: string, sessionId: string, signal?: AbortSignal, capUsd?: number): Promise<LegacyTurn> {
+export interface LegacyTurnOptions {
+  sessionId: string;
+  signal?: AbortSignal;
+  /** Stop the turn once reported usage passes this many USD. */
+  capUsd?: number;
+  /** Profile to run on. Default: the chat tab's main profile. */
+  profileId?: string;
+  /** Refuse to start when the cap cannot be applied: a CLI profile, or a model with no price on file. */
+  requirePrice?: boolean;
+}
+
+/** A saved model profile, as the measurement tab lists it. No secrets: keys stay in the credential store. */
+export interface ProfileChoice {
+  id: string;
+  name: string;
+  kind: string;
+  model: string;
+  isMain: boolean;
+  priced: boolean;
+}
+
+export async function listProfilesViaTauri(): Promise<ProfileChoice[]> {
+  const settings = await loadSettings();
+  if (!settings) return [];
+  return settings.profiles.map((p) => ({
+    id: p.id, name: p.name, kind: p.kind, model: p.model, isMain: p.id === settings.activeMainProfileId,
+    priced: p.kind === "openai-compatible" && priceFor(p.model) !== null,
+  }));
+}
+
+export async function runLegacyTurnViaTauri(question: string, opts: LegacyTurnOptions): Promise<LegacyTurn> {
+  const { sessionId, signal, capUsd } = opts;
   const settings = await loadSettings();
   if (!settings) throw new Error("No saved settings yet: add a model profile in the chat tab's Settings first.");
-  const profile = settings.profiles.find((p) => p.id === settings.activeMainProfileId) ?? settings.profiles[0];
+  const profile = (opts.profileId ? settings.profiles.find((p) => p.id === opts.profileId) : undefined)
+    ?? settings.profiles.find((p) => p.id === settings.activeMainProfileId) ?? settings.profiles[0];
   if (!profile) throw new Error("No model profile: add one in Settings.");
+  if (opts.profileId && profile.id !== opts.profileId) throw new Error("The chosen profile no longer exists: pick another one.");
+  if (opts.requirePrice && (profile.kind !== "openai-compatible" || priceFor(profile.model) === null)) {
+    throw new Error(`The cap cannot be applied to ${profile.name} (${profile.model}): pick an API profile whose model has a price on file.`);
+  }
   const transports = {
     http: { json: httpJsonRequest, stream: httpStreamRequest },
     cli: { checkTool: checkCliTool, runProcess: cliRunProcess, codexTurn: cliCodexTurn },
@@ -99,6 +135,6 @@ export async function runLegacyTurnViaTauri(question: string, sessionId: string,
 
 /** The "Hỏi nhanh (pipeline cũ)" service used by the workbench. */
 export async function legacyAskViaTauri(question: string, signal?: AbortSignal): Promise<LegacyAskResult> {
-  const turn = await runLegacyTurnViaTauri(question, "workbench", signal, DEFAULT_CAP_USD);
+  const turn = await runLegacyTurnViaTauri(question, { sessionId: "workbench", signal, capUsd: DEFAULT_CAP_USD });
   return { answer: turn.answer, model: turn.trace.mainModel, ...(turn.trace.totalUsage ? { usage: turn.trace.totalUsage } : {}) };
 }

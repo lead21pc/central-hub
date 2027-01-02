@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { formatUsd } from "../../core/pricing";
+import { formatUsd, modelCostUsd } from "../../core/pricing";
 import { DEFAULT_CAP_USD } from "../../core/steps/engine";
 import { LEGACY_ASK_ESTIMATE } from "../../transforms/catalog";
 import { FAILURE_KINDS, FAILURE_LABEL, reportMarkdown, runBaseline, type BaselineRun, type CaseResult, type RunTurn } from "../../measure/baseline";
 import { BASELINE_CASES } from "../../measure/baselineCases";
+import type { ProfileChoice } from "../../transforms/legacyAskService";
 import { useT } from "../workbench/text";
 
 export const BASELINE_STORAGE_KEY = "ais.baseline.v1";
@@ -63,8 +64,24 @@ function ResultsTable({ results }: { results: CaseResult[] }) {
  * Baseline of the old pipeline over ten fixed cases. Runs only in the desktop app, with the
  * saved main profile and the key in Windows Credential Manager. Each case stops at the cap.
  */
-export function MeasurePanel({ runTurn, storage, appVersion }: { runTurn?: RunTurn; storage?: Storage; appVersion: string }) {
+/** Tokens of one case in the first real baseline (2027-01-02, 10 cases): 742,843 in and 39,882 out in all. */
+const TOKENS_PER_CASE = { input: 74_300, output: 4_000 };
+
+export function pickDefaultProfile(profiles: ProfileChoice[]): string | undefined {
+  const usable = profiles.filter((p) => p.priced);
+  return (usable.find((p) => p.isMain) ?? usable.find((p) => p.model === "gpt-6.1-terra") ?? usable[0])?.id;
+}
+
+export function MeasurePanel({ runTurn, listProfiles, storage, appVersion }: { runTurn?: RunTurn; listProfiles?: () => Promise<ProfileChoice[]>; storage?: Storage; appVersion: string }) {
   const t = useT();
+  const [profiles, setProfiles] = useState<ProfileChoice[]>([]);
+  const [profileId, setProfileId] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    let alive = true;
+    void listProfiles?.().then((list) => { if (alive) { setProfiles(list); setProfileId(pickDefaultProfile(list)); } }).catch(() => {});
+    return () => { alive = false; };
+  }, [listProfiles]);
+  const profile = profiles.find((p) => p.id === profileId);
   const [picked, setPicked] = useState<Set<string>>(() => new Set(BASELINE_CASES.map((c) => c.id)));
   const [runs, setRuns] = useState<BaselineRun[]>(() => loadRuns(storage));
   const [live, setLive] = useState<CaseResult[] | null>(null);
@@ -74,7 +91,8 @@ export function MeasurePanel({ runTurn, storage, appVersion }: { runTurn?: RunTu
   useEffect(() => () => stopRef.current?.abort(), []);
 
   const cases = BASELINE_CASES.filter((c) => picked.has(c.id));
-  const estimate = cases.length * LEGACY_ASK_ESTIMATE.usd;
+  const perCase = profile ? modelCostUsd(profile.model, TOKENS_PER_CASE.input, TOKENS_PER_CASE.output) : null;
+  const estimate = cases.length * (perCase ?? LEGACY_ASK_ESTIMATE.usd);
   const shown = live ?? runs[0]?.results ?? [];
   const shownRun: BaselineRun | undefined = live ? undefined : runs[0];
 
@@ -89,9 +107,10 @@ export function MeasurePanel({ runTurn, storage, appVersion }: { runTurn?: RunTu
     setCurrent(cases[0]!.id);
     await runBaseline(cases, runTurn, {
       signal: stop.signal,
+      profileId,
       onResult: (r) => { acc.push(r); setLive([...acc]); i++; setCurrent(cases[i]?.id ?? null); },
     });
-    const run: BaselineRun = { id: `run_${Date.parse(startedAt).toString(36)}`, startedAt, appVersion, capUsd: DEFAULT_CAP_USD, results: acc };
+    const run: BaselineRun = { id: `run_${Date.parse(startedAt).toString(36)}`, startedAt, appVersion, capUsd: DEFAULT_CAP_USD, ...(profile ? { profileName: `${profile.name} · ${profile.model}` } : {}), results: acc };
     const next = [run, ...runs].slice(0, KEEP_RUNS);
     setRuns(next);
     try { storage?.setItem(BASELINE_STORAGE_KEY, JSON.stringify(next)); } catch { /* storage full: the run stays on screen */ }
@@ -121,14 +140,28 @@ export function MeasurePanel({ runTurn, storage, appVersion }: { runTurn?: RunTu
           ))}
         </ul>
         <div className="ais-row-gap">
-          <span>{t("Ước tính")}: {cases.length} × {formatUsd(LEGACY_ASK_ESTIMATE.usd)} = {formatUsd(estimate)}</span>
+          <label className="ais-row-gap">
+            <span>{t("Hồ sơ model")}</span>
+            <select aria-label={t("Hồ sơ model")} value={profileId ?? ""} disabled={!!current || !profiles.length} onChange={(e) => setProfileId(e.target.value || undefined)}>
+              {!profiles.length ? <option value="">{t("Chưa đọc được hồ sơ")}</option> : null}
+              {profiles.map((p) => (
+                <option key={p.id} value={p.id} disabled={!p.priced}>
+                  {p.name} · {p.model}{p.priced ? "" : ` (${t(p.kind === "openai-compatible" ? "chưa có giá" : "CLI, không áp được trần")})`}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <p className="ais-quiet">{t("Chỉ chạy bằng hồ sơ API có giá trong bảng giá. Hồ sơ CLI dùng hạn mức gói thuê bao và không báo giá theo token, nên trần $1 không áp được.")}</p>
+        <div className="ais-row-gap">
+          <span>{t("Ước tính")}: {cases.length} × {formatUsd(perCase ?? LEGACY_ASK_ESTIMATE.usd)} = {formatUsd(estimate)}</span>
           <span className="ais-quiet">· {t("trần mỗi ca")} {formatUsd(DEFAULT_CAP_USD)} · {t("thêm khoảng 4 truy vấn Brave mỗi ca")}</span>
         </div>
         <div className="ais-row-gap ais-measure-actions">
           {current ? (
             <button type="button" className="ais-btn-ghost" onClick={() => stopRef.current?.abort()}>{t("Dừng sau ca này")}</button>
           ) : (
-            <button type="button" className="ais-btn" disabled={!runTurn || !cases.length} onClick={() => void start()}>
+            <button type="button" className="ais-btn" disabled={!runTurn || !cases.length || !profile?.priced} onClick={() => void start()}>
               {t("Duyệt và chạy")} {cases.length} {t("ca")}
             </button>
           )}
@@ -138,6 +171,8 @@ export function MeasurePanel({ runTurn, storage, appVersion }: { runTurn?: RunTu
       {shown.length ? (
         <section className="ais-card">
           <h3>{live ? t("Kết quả đang chạy") : `${t("Lần đo gần nhất")} · ${shownRun?.startedAt ?? ""}`}</h3>
+          {shownRun?.profileName ? <p className="ais-quiet">{t("Hồ sơ model")}: {shownRun.profileName}</p> : null}
+          {shown.length && shown.every((r) => r.totalUsd === null) ? <p className="ais-footnote">{t("Model của lần đo này không có giá theo token, nên không tính được chi phí và trần không áp được.")}</p> : null}
           <ResultsTable results={shown} />
           <p className="ais-footnote">{FAILURE_KINDS.map((k, i) => `F${i + 1}: ${t(FAILURE_LABEL[k])}`).join(" · ")}</p>
           <p className="ais-footnote">{t("Các lỗi được đếm bằng mã trên trace của từng lượt. Báo cáo ghi rõ từng cờ để bạn kiểm tay. Báo cáo có cả câu trả lời: xem lại trước khi chia sẻ.")}</p>
