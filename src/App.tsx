@@ -102,7 +102,13 @@ function toSafeFilenameSlug(raw: string): string {
   return cleaned || "cuoc-tro-chuyen";
 }
 
-export function App() {
+export interface AppProps {
+  /** Language chosen with the switch at the top right of the window. It wins over the saved setting. */
+  uiLanguage?: "en" | "vi";
+  onUiLanguageChange?: (language: "en" | "vi") => void;
+}
+
+export function App({ uiLanguage: languageOverride, onUiLanguageChange }: AppProps = {}) {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const { t, owned } = makeUiText(settings.uiLanguage ?? "en");
   const [ledger, setLedger] = useState<UsageLedger>(EMPTY_LEDGER);
@@ -715,11 +721,20 @@ export function App() {
   };
 
   const handleLanguageChange = async (uiLanguage: "en" | "vi") => {
+    onUiLanguageChange?.(uiLanguage);
+    if (settingsRef.current.uiLanguage === uiLanguage) return;
     const next = { ...settingsRef.current, uiLanguage };
     settingsRef.current = next; setSettings(next);
     await saveTrackerRef.current.saveSettingsTracked(next, settingsGuard.write);
     setSaveError(saveTrackerRef.current.state.errorMessage);
   };
+
+  // The window-level switch sets the language; save it once the saved settings have loaded.
+  useEffect(() => {
+    if (!initialLoaded || !languageOverride || languageOverride === settingsRef.current.uiLanguage) return;
+    void handleLanguageChange(languageOverride);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialLoaded, languageOverride]);
 
   const handleStop = () => {
     if (!busy || stopping) return;

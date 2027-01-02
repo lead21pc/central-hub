@@ -281,7 +281,7 @@ pub fn run() {
             http_net::open_external_url,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Central Hub application");
+        .expect("error while running Authority Integrity Search");
 }
 
 #[cfg(test)]
