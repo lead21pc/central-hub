@@ -182,6 +182,8 @@ export async function runCentralHubTurn(input: RunTurnInput): Promise<RunTurnRes
       throw error;
     }
   };
+  // Every evaluation starts with the application context and the protocol; only this part is cached.
+  const STATIC_PREFIX_CHARS = APPLICATION_CONTEXT.length + 2 + PROTOCOL.length + 1;
   const model = async (instructions: string, initial: boolean, focus?: Task) => {
     const run = async (adapter: ModelAdapter) => {
       for (let retry = 0; ; retry++) {
@@ -189,7 +191,7 @@ export async function runCentralHubTurn(input: RunTurnInput): Promise<RunTurnRes
         try {
           input.beforeDispatch?.(adapter.profile, coverage.records);
           lastModelProfile = adapter.profile;
-          return await execute(attempt, () => coverage.adapter(adapter, "main", turnId).complete({ turnId, instructions: `${APPLICATION_CONTEXT}\n\n${instructions}`, messages, jsonMode: true,
+          return await execute(attempt, () => coverage.adapter(adapter, "main", turnId).complete({ turnId, instructions: `${APPLICATION_CONTEXT}\n\n${instructions}`, cacheablePrefixChars: STATIC_PREFIX_CHARS, messages, jsonMode: true,
             ...(getExecutorCapabilities(adapter.profile).supportsJsonSchema ? { jsonSchema: initial ? INITIAL_PROPOSAL_SCHEMA : RESEARCH_PROPOSAL_SCHEMA } : {}), signal: input.signal }));
         } catch (error) {
           if (input.signal?.aborted || isUserCancelledError(error) || retry >= INFORMATION_LIMITS.retries) throw error;

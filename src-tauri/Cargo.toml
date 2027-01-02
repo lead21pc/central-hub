@@ -1,6 +1,6 @@
 [package]
 name = "central-hub-app"
-version = "0.2.1"
+version = "0.3.0"
 description = "Authority Integrity Search: evidence-first search desktop app"
 edition = "2021"
 license = "MPL-2.0"
@@ -25,3 +25,5 @@ sha2 = "0.10"
 encoding_rs = "0.8"
 zeroize = "1"
 tauri-plugin-single-instance = "2"
+rusqlite = { version = "0.44", features = ["bundled"] }
+pdf-extract = "0.12"

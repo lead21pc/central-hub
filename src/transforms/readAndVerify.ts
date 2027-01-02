@@ -1,17 +1,26 @@
 import { checkQuote, QUOTE_CHECK_REASON } from "../core/read/quoteVerifier";
 import type { CaseAdditions, Transform } from "../core/registry";
 import type { Case, EntityRef, Quote, ReadRecord, Source } from "../core/types";
+import { groupCopies, readBudgetLeft } from "./aisLoop";
 
 const CODE_ONLY = "Runs in code, 0 tokens";
 const FETCH_ONLY = "Fetch and text extraction in code, 0 tokens";
 
 const idStamp = (now: string) => Date.parse(now).toString(36);
 
-/** Sources a read-page step starts from: the chosen source, or every source of the case not read yet. */
+/** Pages one read step reads at most, so a step stays short enough to watch. */
+const READS_PER_STEP = 6;
+const READ_CONCURRENCY = 3;
+
+/**
+ * Sources a read-page step starts from: the chosen source, or the sources of the case the app has
+ * not tried to read yet, within the pages left in the case's depth.
+ */
 function sourcesToRead(c: Case, inputs: EntityRef[]): Source[] {
   const picked = inputs.filter((r) => r.kind === "source").map((r) => c.sources.find((s) => s.id === r.id)).filter((s): s is Source => !!s);
   if (picked.length) return picked;
-  return c.sources.filter((s) => !c.reads.some((r) => r.sourceId === s.id && r.how === "app" && r.level !== "failed"));
+  const budget = Math.min(READS_PER_STEP, readBudgetLeft(c));
+  return c.sources.filter((s) => !c.reads.some((r) => r.sourceId === s.id && r.how === "app")).slice(0, budget);
 }
 
 export const readPage: Transform = {
@@ -23,27 +32,38 @@ export const readPage: Transform = {
   milestone: "M2",
   estimate: () => ({ usd: 0, basis: FETCH_ONLY }),
   async run(ctx) {
-    if (!ctx.services.readPage) throw new Error("The page reader is not available here: open the desktop app.");
+    const readPageService = ctx.services.readPage;
+    if (!readPageService) throw new Error("The page reader is not available here: open the desktop app.");
     const now = ctx.services.now?.() ?? new Date().toISOString();
     const targets = sourcesToRead(ctx.case, ctx.inputs);
-    if (!targets.length) throw new Error("No source to read: add a URL first.");
-    const reads: ReadRecord[] = [];
-    const log: string[] = [];
-    let n = ctx.case.reads.length;
-    for (const s of targets) {
-      const id = `rd_${++n}_${idStamp(now)}`;
-      try {
-        const page = await ctx.services.readPage(s.url, ctx.signal);
-        reads.push({ id, sourceId: s.id, level: page.level, coveragePct: page.coveragePct, pageHash: page.pageHash, readAt: now, how: "app", pageChars: page.text.length, ...(page.note ? { note: page.note } : {}) });
-        log.push(page.level === "full" ? `Read ${s.url} in full, ${page.text.length} characters.` : `Read ${s.url} in part: ${page.coveragePct === null ? "share unknown" : `${page.coveragePct}%`}.`);
-      } catch (error) {
-        if (ctx.signal?.aborted) throw error;
-        const message = error instanceof Error ? error.message : String(error);
-        reads.push({ id, sourceId: s.id, level: "failed", coveragePct: 0, pageHash: "", readAt: now, how: "app", note: message });
-        log.push(`Could not read ${s.url}: ${message}`);
+    if (!targets.length) throw new Error(readBudgetLeft(ctx.case) === 0 ? "The depth's page budget is used up: pick a deeper depth to read more." : "No source to read: add a URL first.");
+    const results: Array<{ read: ReadRecord; log: string }> = new Array(targets.length);
+    let next = 0;
+    const base = ctx.case.reads.length;
+    const worker = async () => {
+      while (next < targets.length) {
+        const i = next++;
+        const s = targets[i]!;
+        const id = `rd_${base + i + 1}_${idStamp(now)}`;
+        try {
+          const page = await readPageService(s.url, ctx.signal);
+          results[i] = {
+            read: { id, sourceId: s.id, level: page.level, coveragePct: page.coveragePct, pageHash: page.pageHash, readAt: now, how: "app", pageChars: page.text.length, ...(page.note ? { note: page.note } : {}) },
+            log: page.level === "full" ? `Read ${s.url} in full, ${page.text.length} characters.` : `Read ${s.url} in part: ${page.coveragePct === null ? "share unknown" : `${page.coveragePct}%`}.`,
+          };
+        } catch (error) {
+          if (ctx.signal?.aborted) throw error;
+          const message = error instanceof Error ? error.message : String(error);
+          results[i] = { read: { id, sourceId: s.id, level: "failed", coveragePct: 0, pageHash: "", readAt: now, how: "app", note: message }, log: `Could not read ${s.url}: ${message}` };
+        }
       }
-    }
-    return { add: { reads }, actualUsd: 0, actualBasis: FETCH_ONLY, log };
+    };
+    await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, targets.length) }, worker));
+    const reads = results.map((r) => r.read);
+    const log = results.map((r) => r.log);
+    const sourceGroups = ctx.services.pages ? await groupCopies(ctx.case, reads, (h) => ctx.services.pages!.get(h)) : [];
+    for (const g of sourceGroups) log.push(`Source ${g.sourceId} is a copy of origin ${g.originGroup}: counted as one source.`);
+    return { add: { reads, sourceGroups }, actualUsd: 0, actualBasis: FETCH_ONLY, log };
   },
 };
 

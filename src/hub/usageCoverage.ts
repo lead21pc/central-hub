@@ -37,7 +37,8 @@ export class TurnUsageCoverage {
       const aggregate = aggregateUsage(rs);
       const usage = rs.reduce<TokenUsage>((sum, r) => ({ inputTokens: sum.inputTokens + (r.usage?.inputTokens ?? 0),
         outputTokens: sum.outputTokens + (r.usage?.outputTokens ?? 0), totalTokens: sum.totalTokens + (r.usage?.totalTokens ?? 0),
-        cachedTokens: (sum.cachedTokens ?? 0) + (r.usage?.cachedTokens ?? 0) }), { inputTokens: 0, outputTokens: 0, totalTokens: 0 });
+        cachedTokens: (sum.cachedTokens ?? 0) + (r.usage?.cachedTokens ?? 0),
+        cacheWriteTokens: (sum.cacheWriteTokens ?? 0) + (r.usage?.cacheWriteTokens ?? 0) }), { inputTokens: 0, outputTokens: 0, totalTokens: 0 });
       return { ...rs[0], ...(aggregate.hasKnown ? { usage } : { usage: undefined }), completeness: aggregate.completeness };
     });
   }
@@ -46,7 +47,7 @@ export class TurnUsageCoverage {
     router: [], ais: [], main: [],
   };
 
-  async observe<T extends { usage?: (Pick<TokenUsage, "inputTokens" | "outputTokens" | "totalTokens"> & { cachedTokens?: number | null }) | null; usageCompleteness?: UsageCompleteness }>(
+  async observe<T extends { usage?: (Pick<TokenUsage, "inputTokens" | "outputTokens" | "totalTokens"> & { cachedTokens?: number | null; cacheWriteTokens?: number | null }) | null; usageCompleteness?: UsageCompleteness }>(
     phase: Phase, call: () => Promise<T>, codex = false, profile?: ProviderProfile
   ): Promise<T> {
     if (profile) this.options?.beforeDispatch?.(profile, this.records);
@@ -59,7 +60,8 @@ export class TurnUsageCoverage {
         known, profile,
         complete: known && !codex && (result.usageCompleteness ?? "complete") === "complete",
         ...(known && u ? { usage: { inputTokens: u.inputTokens, outputTokens: u.outputTokens,
-          totalTokens: u.totalTokens, ...(u.cachedTokens ? { cachedTokens: u.cachedTokens } : {}) } } : {}),
+          totalTokens: u.totalTokens, ...(u.cachedTokens ? { cachedTokens: u.cachedTokens } : {}),
+          ...(u.cacheWriteTokens ? { cacheWriteTokens: u.cacheWriteTokens } : {}) } } : {}),
       });
       this.options?.onRecords?.(this.records);
       return result;
@@ -80,6 +82,7 @@ export class TurnUsageCoverage {
     for (const u of items) {
       sum.inputTokens += u.inputTokens; sum.outputTokens += u.outputTokens; sum.totalTokens += u.totalTokens;
       if (u.cachedTokens) sum.cachedTokens = (sum.cachedTokens ?? 0) + u.cachedTokens;
+      if (u.cacheWriteTokens) sum.cacheWriteTokens = (sum.cacheWriteTokens ?? 0) + u.cacheWriteTokens;
     }
     return sum;
   }

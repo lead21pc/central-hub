@@ -10,6 +10,10 @@ Before offline testing, ensure `CENTRAL_HUB_API_BINARY`, `CENTRAL_HUB_LIVE_BINAR
 
 The **Đo baseline** tab runs ten fixed cases (`src/measure/baselineCases.ts`) through the old pipeline in the desktop app, on an API profile you pick whose model has a price on file (CLI profiles are not offered), with the key from Windows Credential Manager. Nothing is set by environment variable and no key is copied anywhere. It **consumes API credit and Brave queries**: the tab shows the estimate before you approve the run, and each case stops as soon as reported usage passes the $1 cap. Usage is added to the usage ledger. The report (Markdown and JSON) counts the four failures from each turn's trace with code heuristics (`src/measure/baseline.ts`) and lists every flag with what it saw. It includes the answers: review it before sharing.
 
+## AIS loop (offline, 0.3.0)
+
+`src/core/__tests__/m3AisLoop.test.ts` checks the loop with a fake model, fake search, and fake pages, so it needs no key: snippets never support a verdict, a quote from another page or an invented quote is dropped, a page is sent to the model only once (also under another URL), a long page stopped by the cap records how many parts were sent, copies on two sites count as one source, quotes on both sides give CONFLICTED, the page reader's 403 retry, Wayback fallback and PDF path, prompt-cache pricing and request shape, and the one-time SQLite migration. Rust tests cover PDF text extraction and the SQLite store (`ais_store`). Nothing here calls Brave, OpenAI, or archive.org.
+
 ## Real API: initial resolution
 
 Source: `src/hub/__tests__/specialistApiLive.test.ts` and Rust helper `http_net::tests::live_initial_resolution_api_request`.

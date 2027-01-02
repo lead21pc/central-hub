@@ -14,6 +14,7 @@ export function claimRow(c: Case, claim: Claim): ResultRow {
     id: claim.id,
     ref: { kind: "claim", id: claim.id },
     title: claim.text,
+    ...(claim.origin === "finding" ? { subtitle: claim.stance ? (claim.stance.relation === "supports" ? "Finding ủng hộ {0}" : "Finding phản bác {0}").replace("{0}", claim.stance.claimId) : "Finding đọc được trong trang" } : {}),
     cells: {
       verdict: { kind: "verdict", verdict: displayVerdict(c, claim) },
       origins: { kind: "count", n: independentOrigins(c, claim.quoteIds), label: "nguồn độc lập" },

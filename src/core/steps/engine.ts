@@ -1,5 +1,5 @@
 import { makeClaim } from "../evidence";
-import type { Registry, Services, TransformResult } from "../registry";
+import type { EstimateEnv, Registry, Services, TransformResult } from "../registry";
 import { transformPlugged } from "../registry";
 import type { Case, EntityRef, Step } from "../types";
 
@@ -26,7 +26,7 @@ export function committedUsd(c: Case): number {
     }, 0);
 }
 
-export function proposeStep(reg: Registry, c: Case, transformId: string, inputs: EntityRef[], now = new Date().toISOString()): Case {
+export function proposeStep(reg: Registry, c: Case, transformId: string, inputs: EntityRef[], now = new Date().toISOString(), env?: EstimateEnv): Case {
   const t = reg.transform(transformId);
   if (!t) throw new Error(`Unknown transform ${transformId}.`);
   const plugged = transformPlugged(t);
@@ -35,7 +35,7 @@ export function proposeStep(reg: Registry, c: Case, transformId: string, inputs:
     transformId,
     label: t.label,
     inputIds: inputs.map((r) => `${r.kind}:${r.id}`),
-    estimate: t.estimate(c, inputs),
+    estimate: t.estimate(c, inputs, env),
     status: plugged ? "proposed" : "not_plugged",
     log: plugged ? [] : [`Not plugged in yet: arrives in ${t.milestone}.`],
     createdAt: now,
@@ -93,14 +93,26 @@ function applyAdditions(c: Case, r: TransformResult): Case {
     matches: [...c.matches, ...(a.matches ?? [])],
     offers: [...c.offers, ...(a.offers ?? [])],
     claims: c.claims,
+    ...(c.modelReads || a.modelReads ? { modelReads: [...(c.modelReads ?? []), ...(a.modelReads ?? [])] } : {}),
   };
+  if (a.sourceGroups?.length) {
+    const groups = new Map(a.sourceGroups.map((g) => [g.sourceId, g.originGroup]));
+    next.sources = next.sources.map((s) => (groups.has(s.id) ? { ...s, originGroup: groups.get(s.id)! } : s));
+  }
   // Claims pass through makeClaim against the case as it will be, so no transform can add an unquoted verdict.
   next.claims = [...c.claims, ...(a.claims ?? []).map((cl) => makeClaim(next, cl))];
+  if (a.claimUpdates?.length) {
+    const updates = new Map(a.claimUpdates.map((u) => [u.claimId, u]));
+    next.claims = next.claims.map((cl) => {
+      const u = updates.get(cl.id);
+      return u ? makeClaim(next, { ...cl, verdict: u.verdict, quoteIds: u.quoteIds, ...(u.readIds ? { readIds: u.readIds } : {}) }) : cl;
+    });
+  }
   return next;
 }
 
 /** Run one approved step. Returns the case with the step finished or failed; never throws for transform errors. */
-export async function runStep(reg: Registry, c: Case, stepId: string, services: Services, signal?: AbortSignal): Promise<Case> {
+export async function runStep(reg: Registry, c: Case, stepId: string, services: Services, signal?: AbortSignal, capUsd = DEFAULT_CAP_USD): Promise<Case> {
   const step = c.steps.find((s) => s.id === stepId);
   if (!step || step.status !== "approved") return c;
   const t = reg.transform(step.transformId);
@@ -113,7 +125,9 @@ export async function runStep(reg: Registry, c: Case, stepId: string, services: 
   });
   const running = withStep(c, stepId, (s) => ({ ...s, status: "running", log: [...s.log, `Started ${nowIso(services)}.`] }));
   try {
-    const result = await t.run({ case: running, inputs, services, signal });
+    // This step's own reservation is its estimate; what it may spend is the cap less everything else.
+    const capLeftUsd = Math.max(0, capUsd - (committedUsd(running) - step.estimate.usd));
+    const result = await t.run({ case: running, inputs, services, signal, stepId, capLeftUsd });
     const merged = applyAdditions(running, result);
     return {
       ...withStep(merged, stepId, (s) => ({ ...s, status: "done", actualUsd: result.actualUsd, ...(result.actualBasis ? { actualBasis: result.actualBasis } : {}), log: [...s.log, ...result.log, `Finished ${nowIso(services)}.`] })),

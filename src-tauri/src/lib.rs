@@ -1,3 +1,4 @@
+mod ais_store;
 mod cancel_registry;
 mod cli_bridge;
 mod http_net;
@@ -215,6 +216,7 @@ pub fn run() {
     }
     builder
         .manage(ActiveRequests::new())
+        .manage(ais_store::AisDb::default())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
@@ -279,6 +281,12 @@ pub fn run() {
             http_net::safe_fetch_web_page,
             http_net::brave_web_search,
             http_net::open_external_url,
+            ais_store::ais_page_put,
+            ais_store::ais_page_get,
+            ais_store::ais_page_search,
+            ais_store::ais_case_list,
+            ais_store::ais_case_save,
+            ais_store::ais_case_remove,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Authority Integrity Search");

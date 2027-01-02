@@ -30,12 +30,21 @@ export const SERVICE_PRICES: Record<string, { usdPerCall: number; note: string }
   "openai-web-search": { usdPerCall: 0.01, note: "OpenAI web search tool: $10 per 1,000 calls" },
 };
 
-export function modelCostUsd(model: string, inputTokens: number, outputTokens: number, cachedTokens = 0): number | null {
+/** A cache write with the default 30-minute lifetime costs 1.25 times the input rate (OpenAI prompt caching guide, read 2027-01-02). */
+export const CACHE_WRITE_FACTOR = 1.25;
+
+export function modelCostUsd(model: string, inputTokens: number, outputTokens: number, cachedTokens = 0, cacheWriteTokens = 0): number | null {
   const price = priceFor(model);
   if (!price) return null;
   const cached = Math.min(cachedTokens, inputTokens);
+  const written = Math.min(cacheWriteTokens, inputTokens - cached);
   const cachedRate = price.cachedInput ?? price.input;
-  return ((inputTokens - cached) * price.input + cached * cachedRate + outputTokens * price.output) / 1_000_000;
+  return ((inputTokens - cached - written) * price.input + cached * cachedRate + written * price.input * CACHE_WRITE_FACTOR + outputTokens * price.output) / 1_000_000;
+}
+
+/** Cost of one reported usage, including cache reads and writes. */
+export function usageCostUsd(model: string, u: { inputTokens: number; outputTokens: number; cachedTokens?: number; cacheWriteTokens?: number }): number | null {
+  return modelCostUsd(model, u.inputTokens, u.outputTokens, u.cachedTokens ?? 0, u.cacheWriteTokens ?? 0);
 }
 
 export function estimateModelStep(model: string, inputTokens: number, outputTokens: number): CostEstimate {

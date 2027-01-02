@@ -14,18 +14,26 @@ export type QuoteCheck =
  * Runs in code, costs nothing, and never asks a model. The offset is in the original page text.
  */
 export function checkQuote(quote: string, pageText: string | undefined | null): QuoteCheck {
-  const needle = normalizeForMatch(quote);
-  if (needle.length < MIN_QUOTE_CHARS) return { status: "not_found", reason: "too_short" };
-  if (!pageText) return { status: "not_found", reason: "no_page_text" };
-  const hay = normalizeWithMap(pageText);
-  const first = hay.text.indexOf(needle);
-  if (first < 0) return { status: "not_found", reason: "absent" };
-  let occurrences = 0;
-  for (let at = first; at >= 0; at = hay.text.indexOf(needle, at + 1)) occurrences++;
-  const start = hay.map[first]!;
-  const lastChar = hay.map[first + needle.length - 1]!;
-  const end = lastChar + (pageText.codePointAt(lastChar)! > 0xffff ? 2 : 1);
-  return { status: "verified", offset: start, length: end - start, occurrences };
+  return quoteChecker(pageText)(quote);
+}
+
+/** A checker for many quotes against one page, which normalises the page once. */
+export function quoteChecker(pageText: string | undefined | null): (quote: string) => QuoteCheck {
+  let hay: ReturnType<typeof normalizeWithMap> | null = null;
+  return (quote) => {
+    const needle = normalizeForMatch(quote);
+    if (needle.length < MIN_QUOTE_CHARS) return { status: "not_found", reason: "too_short" };
+    if (!pageText) return { status: "not_found", reason: "no_page_text" };
+    hay ??= normalizeWithMap(pageText);
+    const first = hay.text.indexOf(needle);
+    if (first < 0) return { status: "not_found", reason: "absent" };
+    let occurrences = 0;
+    for (let at = first; at >= 0; at = hay.text.indexOf(needle, at + 1)) occurrences++;
+    const start = hay.map[first]!;
+    const lastChar = hay.map[first + needle.length - 1]!;
+    const end = lastChar + (pageText.codePointAt(lastChar)! > 0xffff ? 2 : 1);
+    return { status: "verified", offset: start, length: end - start, occurrences };
+  };
 }
 
 export const QUOTE_CHECK_REASON: Record<Exclude<QuoteCheck, { status: "verified" }>["reason"], string> = {

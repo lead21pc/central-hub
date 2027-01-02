@@ -4,8 +4,17 @@
  * into SQLite; until then pages live in localStorage with a size cap, oldest out first.
  */
 export interface PageStore {
-  put(hash: string, text: string): Promise<void>;
+  put(hash: string, text: string, url?: string): Promise<void>;
   get(hash: string): Promise<string | null>;
+  /** Full-text search over stored pages, where the store has an index (SQLite FTS5). */
+  search?(query: string, limit?: number): Promise<PageSearchHit[]>;
+}
+
+export interface PageSearchHit {
+  hash: string;
+  url: string;
+  /** Text around the match, matched words in [brackets]. */
+  snippet: string;
 }
 
 export class MemoryPageStore implements PageStore {
@@ -47,5 +56,10 @@ export class LocalPageStore implements PageStore {
 
   async get(hash: string) {
     return this.storage.getItem(PAGE_PREFIX + hash);
+  }
+
+  /** Hashes of the stored pages, oldest first. */
+  hashes(): string[] {
+    return this.index().map((x) => x.hash);
   }
 }

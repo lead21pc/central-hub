@@ -289,6 +289,8 @@ describe("0.2.1: fixes from the first real baseline", () => {
     expect(checkableTokens("Trang Humming Recognition của ACRCloud cho biết cơ sở dữ liệu ngân nga có hơn 1 triệu bài, gồm bài hát tiếng Anh, Trung, Nhật, Pháp, Tây Ban Nha và Bồ Đào Nha.")).toEqual(["1", "Humming Recognition", "ACRCloud"]);
     expect(checkableTokens("Nội dung trích xuất của trang không có mục nào tên Ace Lightning, kể cả trong các bảng Acquired programming")).toEqual([]);
     expect(checkableTokens("Trang Open Food Facts của Nutella liệt kê thành phần")).toEqual(["Open Food Facts", "Nutella"]);
+    // Second baseline (0.2.1): a finding that says a name was not found is not a mixed fact.
+    expect(checkableTokens("Không tìm thấy Ace Lightning trong danh sách chương trình của Disney Channel")).toEqual([]);
     expect(checkableTokens("Ace Lightning aired on Disney Channel in 2002")).toEqual(["2002", "Ace Lightning", "Disney Channel"]);
     const t = trace();
     (t.ais.sources as unknown as Array<{ url: string }>)[0]!.url = "https://en.wikipedia.org/wiki/Numb_(Linkin_Park_song)";

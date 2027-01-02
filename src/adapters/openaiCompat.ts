@@ -60,12 +60,14 @@ function parseTokenUsage(raw: unknown): TokenUsage | undefined {
     | Record<string, unknown>
     | undefined;
   const cached = typeof details?.cached_tokens === "number" ? details.cached_tokens : undefined;
+  const written = typeof details?.cache_write_tokens === "number" ? details.cache_write_tokens : undefined;
 
   return {
     inputTokens: input ?? 0,
     outputTokens: output ?? 0,
     totalTokens: total ?? (input ?? 0) + (output ?? 0),
     ...(cached !== undefined && cached > 0 ? { cachedTokens: cached } : {}),
+    ...(written !== undefined && written > 0 ? { cacheWriteTokens: written } : {}),
   };
 }
 
@@ -140,15 +142,41 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
     return base.endsWith("/chat/completions") ? base : `${base}/chat/completions`;
   }
 
+  /**
+   * Explicit cache breakpoints exist on the OpenAI Responses API for GPT-5.6 and later. Other
+   * endpoints and models get the plain request, since unknown fields may be refused there.
+   */
+  private explicitCacheSupported(): boolean {
+    if (this.profile.apiMode !== "responses") return false;
+    let host = "";
+    try { host = new URL(normalizeBaseUrl(this.profile.baseUrl)).hostname; } catch { return false; }
+    return host === "api.openai.com" && /^gpt-(?:[6-9]|5\.(?:[6-9]|\d{2,}))/i.test(this.profile.model.trim());
+  }
+
   private buildBody(req: ModelRequest, stream: boolean): Record<string, unknown> {
     if (this.profile.apiMode === "responses") {
+      const input: unknown[] = req.messages.map((m) => ({ role: m.role, content: m.content }));
       const body: Record<string, unknown> = {
         model: this.profile.model,
         instructions: req.instructions,
-        input: req.messages.map((m) => ({ role: m.role, content: m.content })),
+        input,
         store: false,
         stream,
       };
+      const split = req.cacheablePrefixChars ?? 0;
+      if (this.explicitCacheSupported() && split > 0 && split <= req.instructions.length) {
+        // The static part goes first with the only cache breakpoint; the rest follows uncached.
+        // Top-level instructions would be placed after the input and never cached.
+        const rest = req.instructions.slice(split);
+        delete body.instructions;
+        body.input = [
+          { role: "developer", content: [{ type: "input_text", text: req.instructions.slice(0, split), prompt_cache_breakpoint: { mode: "explicit" } }] },
+          ...(rest.trim() ? [{ role: "developer", content: [{ type: "input_text", text: rest }] }] : []),
+          ...input,
+        ];
+        body.prompt_cache_options = { mode: "explicit" };
+      }
+      if (req.reasoningEffort) body.reasoning = { effort: req.reasoningEffort };
       if (this.capabilities.supportsTemperature && typeof req.temperature === "number") {
         body.temperature = req.temperature;
       }

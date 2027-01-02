@@ -4,6 +4,8 @@ import { ReadBadge } from "../evidence/chips";
 import { QuoteView } from "../evidence/QuoteView";
 import { useT } from "./text";
 
+const PURPOSE_LABEL = { search: "tìm", counter: "phản chứng", independent: "nguồn độc lập" } as const;
+
 export const latestRead = (c: Case, sourceId: string): ReadRecord | undefined => [...c.reads].reverse().find((r) => r.sourceId === sourceId);
 const quotableRead = (c: Case, sourceId: string) =>
   [...c.reads].reverse().find((r) => r.sourceId === sourceId && r.how === "app" && !!r.pageHash && (r.level === "full" || r.level === "partial"));
@@ -22,7 +24,7 @@ export function SourceBoard({ c, selectedId, onSelect }: { c: Case; selectedId?:
             <li key={s.id}>
               <button type="button" className={`ais-source-row${selectedId === s.id ? " is-selected" : ""}`} onClick={() => onSelect(s.id)}>
                 <span className="ais-source-title">{s.title}</span>
-                <span className="ais-quiet">{s.publisher}</span>
+                <span className="ais-quiet">{s.publisher}{s.foundBy ? ` · ${t(PURPOSE_LABEL[s.foundBy.purpose])}` : ""}</span>
                 <ReadBadge level={r?.level ?? "none"} pct={r?.coveragePct} />
               </button>
             </li>
@@ -48,6 +50,13 @@ export function SourceDetails({ c, sourceId, onAddQuote }: { c: Case; sourceId: 
     <>
       <h4><a href={s.url} target="_blank" rel="noreferrer">{s.title}</a></h4>
       <p className="ais-quiet">{s.publisher}</p>
+      {s.foundBy ? <p className="ais-quiet">{t("Tìm thấy qua truy vấn")}: {s.foundBy.query}</p> : null}
+      {s.snippet ? (
+        <div className="ais-evidence-item">
+          <div className="ais-quiet">{t("Snippet của kết quả tìm, chưa phải trang đã đọc:")}</div>
+          <div>{s.snippet}</div>
+        </div>
+      ) : null}
       <div className="ais-pane-title">{t("Các lần đọc")}</div>
       {reads.length === 0 ? <p className="ais-quiet">{t("Chưa đọc. Chạy bước Đọc trọn trang.")}</p> : null}
       {reads.map((r) => (
@@ -55,6 +64,9 @@ export function SourceDetails({ c, sourceId, onAddQuote }: { c: Case; sourceId: 
           <div className="ais-row-gap"><ReadBadge level={r.level} pct={r.coveragePct} /><span className="ais-quiet">{r.readAt}</span></div>
           {r.pageHash ? <div className="ais-quiet">sha-256 {r.pageHash.slice(0, 12)}…{r.pageChars !== undefined ? ` · ${r.pageChars} ${t("ký tự")}` : ""}</div> : null}
           {r.note ? <div className="ais-quiet">{t(r.note)}</div> : null}
+          {(c.modelReads ?? []).filter((m) => m.pageHash && m.pageHash === r.pageHash).map((m) => (
+            <div key={m.id} className="ais-quiet">{t("Đã gửi cho model {0}/{1} phần ({2})").replace("{0}", String(m.chunksSent)).replace("{1}", String(m.chunksTotal)).replace("{2}", m.model)}</div>
+          ))}
         </div>
       ))}
       {quotes.length ? <div className="ais-pane-title">{t("Đoạn trích")}</div> : null}
