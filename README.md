@@ -1,6 +1,6 @@
 # Authority Integrity Search (AIS)
 
-[![Offline qualification](https://github.com/lead21pc/central-hub/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lead21pc/central-hub/actions/workflows/ci.yml)
+[![Offline qualification](https://github.com/lead21pc/Authority-Integrity-Search/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lead21pc/Authority-Integrity-Search/actions/workflows/ci.yml)
 [![License: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](LICENSE)
 
 **A Windows desktop app for honest search: every verdict is tied to a verbatim quote from a page that was actually read, and every paid step waits for your approval.**
@@ -175,4 +175,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution and regression expectati
 
 Copyright (c) 2026 lead21pc. Distributed under the [Mozilla Public License 2.0](LICENSE). This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-Central Hub 1.0.0 was released under the [MIT License](https://github.com/lead21pc/central-hub/blob/v1.0.0/LICENSE), and that grant still applies to that release. The icon is an original project asset; see its [provenance record](src-tauri/icons/PROVENANCE.md).
+Central Hub 1.0.0 was released under the [MIT License](https://github.com/lead21pc/Authority-Integrity-Search/blob/v1.0.0/LICENSE), and that grant still applies to that release. The icon is an original project asset; see its [provenance record](src-tauri/icons/PROVENANCE.md).
