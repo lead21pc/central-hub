@@ -2,43 +2,46 @@ import { formatUsd } from "../../core/pricing";
 import { committedUsd } from "../../core/steps/engine";
 import type { Case } from "../../core/types";
 import { StepStatusChip } from "../evidence/chips";
+import { useT } from "./text";
 
 export function CostMeter({ c, capUsd, onNewTurn }: { c: Case; capUsd: number; onNewTurn: () => void }) {
+  const t = useT();
   const used = committedUsd(c);
   const pct = Math.min(100, (used / capUsd) * 100);
   return (
-    <div className="ais-meter" aria-label="Chi phí lượt này">
-      <span>Lượt {c.turn} · đã duyệt {formatUsd(used)} / trần {formatUsd(capUsd)}</span>
+    <div className="ais-meter" aria-label={t("Chi phí lượt này")}>
+      <span>{t("Lượt {0} · đã duyệt {1} / trần {2}").replace("{0}", String(c.turn)).replace("{1}", formatUsd(used)).replace("{2}", formatUsd(capUsd))}</span>
       <span className="ais-meter-bar"><span style={{ width: `${pct}%` }} className={pct >= 80 ? "is-high" : undefined} /></span>
-      <button type="button" className="ais-btn-ghost" onClick={onNewTurn}>Lượt mới</button>
+      <button type="button" className="ais-btn-ghost" onClick={onNewTurn}>{t("Lượt mới")}</button>
     </div>
   );
 }
 
 export function StepQueue(props: { c: Case; onApprove: (id: string) => void; onSkip: (id: string) => void }) {
   const { c, onApprove, onSkip } = props;
+  const t = useT();
   const steps = [...c.steps].reverse();
   return (
-    <section className="ais-card ais-queue" aria-label="Hàng đợi bước">
-      <h3>Hàng đợi bước</h3>
-      {steps.length === 0 ? <p className="ais-quiet">Chưa có bước nào. Chọn một dòng rồi thêm bước từ ô Chi tiết.</p> : null}
+    <section className="ais-card ais-queue" aria-label={t("Hàng đợi bước")}>
+      <h3>{t("Hàng đợi bước")}</h3>
+      {steps.length === 0 ? <p className="ais-quiet">{t("Chưa có bước nào. Chọn một dòng rồi thêm bước từ ô Chi tiết.")}</p> : null}
       <ol>
         {steps.map((s) => (
           <li key={s.id} className={`ais-step is-${s.status}`}>
             <div className="ais-step-main">
               <StepStatusChip status={s.status} milestone={s.pluggedIn} />
-              <span className="ais-step-label">{s.label}</span>
-              <span className="ais-quiet">lượt {s.turn}</span>
+              <span className="ais-step-label">{t(s.label)}</span>
+              <span className="ais-quiet">{t("lượt")} {s.turn}</span>
             </div>
             <div className="ais-step-cost">
-              {s.actualUsd !== undefined ? `thật ${formatUsd(s.actualUsd)}` : s.estimate.unknown ? "giá chưa biết" : `ước ${formatUsd(s.estimate.usd)}`}
-              <span className="ais-quiet"> · {s.estimate.basis}{s.estimate.thirdParty ? ` · trả phí: ${s.estimate.thirdParty}` : ""}</span>
+              {s.actualUsd !== undefined ? `${t("thật")} ${formatUsd(s.actualUsd)}` : s.estimate.unknown ? t("giá chưa biết") : `${t("ước")} ${formatUsd(s.estimate.usd)}`}
+              <span className="ais-quiet"> · {t(s.estimate.basis)}{s.estimate.thirdParty ? ` · ${t("trả phí")}: ${s.estimate.thirdParty}` : ""}</span>
             </div>
-            {s.log.length ? <div className="ais-quiet ais-step-log">{s.log.at(-1)}</div> : null}
+            {s.log.length ? <div className="ais-quiet ais-step-log">{t(s.log.at(-1) ?? "")}</div> : null}
             {s.status === "proposed" || s.status === "blocked_by_cap" ? (
               <div className="ais-step-actions">
-                <button type="button" className="ais-btn" onClick={() => onApprove(s.id)}>Duyệt và chạy</button>
-                <button type="button" className="ais-btn-ghost" onClick={() => onSkip(s.id)}>Bỏ</button>
+                <button type="button" className="ais-btn" onClick={() => onApprove(s.id)}>{t("Duyệt và chạy")}</button>
+                <button type="button" className="ais-btn-ghost" onClick={() => onSkip(s.id)}>{t("Bỏ")}</button>
               </div>
             ) : null}
           </li>

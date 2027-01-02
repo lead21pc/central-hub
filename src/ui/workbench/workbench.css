@@ -1,8 +1,12 @@
 /* Authority Integrity Search workbench. Uses the app's dark palette from styles.css. */
 .ais-root { display: flex; flex-direction: column; height: 100vh; }
-.ais-tabs { display: flex; gap: 2px; padding: 4px 8px 0; background: var(--panel); border-bottom: 1px solid var(--border); flex: 0 0 auto; }
+.ais-tabs { display: flex; justify-content: space-between; align-items: flex-end; padding: 4px 8px 0; background: var(--panel); border-bottom: 1px solid var(--border); flex: 0 0 auto; }
 .ais-tabs button { background: transparent; border: 1px solid transparent; border-bottom: none; color: var(--muted); padding: 6px 14px; border-radius: 8px 8px 0 0; cursor: pointer; }
 .ais-tabs button.is-active { background: var(--bg); color: var(--text); border-color: var(--border); }
+.ais-tablist { display: flex; gap: 2px; }
+.ais-lang { display: inline-flex; margin: 0 4px 5px 0; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
+.ais-tabs .ais-lang button { border: none; border-radius: 0; padding: 3px 10px; font-size: 12px; font-weight: 600; color: var(--muted); background: transparent; cursor: pointer; }
+.ais-tabs .ais-lang button.is-active { background: var(--accent); color: white; }
 .ais-tab-body { flex: 1 1 auto; min-height: 0; overflow: hidden; }
 .ais-tab-body[hidden] { display: none; }
 .ais-chat-tab .layout, .ais-chat-tab .main { height: 100%; }

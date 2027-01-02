@@ -10,6 +10,7 @@ import { ResultGrid } from "../evidence/ResultGrid";
 import { DetailsPane } from "./DetailsPane";
 import { SlotPanel } from "./SlotPanel";
 import { CostMeter, StepQueue } from "./StepQueue";
+import { useT } from "./text";
 
 const DEPTHS: Depth[] = ["NORMAL", "THOROUGH", "EXTENSIVE"];
 const MODE_LABEL = { VERIFY: "VERIFY · kiểm khẳng định", RESEARCH: "RESEARCH · nghiên cứu", EXPLORE: "EXPLORE · khám phá", IDENTIFY: "IDENTIFY · nhận dạng" } as const;
@@ -69,15 +70,16 @@ export function rejectCandidate(c: Case, candidateId: string, now: string): Case
 }
 
 function TaskSpecStrip({ c }: { c: Case }) {
+  const t = useT();
   const s = c.taskSpec;
   return (
     <section className="ais-card ais-spec" aria-label="TaskSpec">
       <div className="ais-row-gap">
-        <span className="ais-chip ais-chip-info">{MODE_LABEL[s.mode]}</span>
-        <span className="ais-chip ais-chip-muted">Gói: {c.niche}</span>
-        <span className="ais-quiet">{s.origin === "fixture" ? "TaskSpec mẫu" : s.origin === "at" ? "TaskSpec do AT lập" : "TaskSpec bạn nhập"}{s.approved ? ", đã duyệt" : ", chưa duyệt"}</span>
+        <span className="ais-chip ais-chip-info">{t(MODE_LABEL[s.mode])}</span>
+        <span className="ais-chip ais-chip-muted">{t("Gói")}: {c.niche}</span>
+        <span className="ais-quiet">{t(s.origin === "fixture" ? "TaskSpec mẫu" : s.origin === "at" ? "TaskSpec do AT lập" : "TaskSpec bạn nhập")}{t(s.approved ? ", đã duyệt" : ", chưa duyệt")}</span>
       </div>
-      <p className="ais-objective">{s.objective || <span className="ais-quiet">Chưa có mục tiêu. Gõ vào ô bên dưới.</span>}</p>
+      <p className="ais-objective">{s.objective || <span className="ais-quiet">{t("Chưa có mục tiêu. Gõ vào ô bên dưới.")}</span>}</p>
       {s.conditions.length ? (
         <div className="ais-row-gap">
           {s.conditions.map((k) => <span key={k.id} className={`ais-chip ${k.strength === "HARD" ? "ais-chip-warn" : "ais-chip-muted"}`}>{k.strength} · {k.text}</span>)}
@@ -88,23 +90,24 @@ function TaskSpecStrip({ c }: { c: Case }) {
 }
 
 function ClueBoard({ c, onAnswer }: { c: Case; onAnswer: (q: string, key: string) => void }) {
+  const t = useT();
   if (c.niche !== "movie" && c.niche !== "music") return null;
   return (
-    <section className="ais-card" aria-label="Mảnh nhớ">
-      <h3>Mảnh nhớ</h3>
+    <section className="ais-card" aria-label={t("Mảnh nhớ")}>
+      <h3>{t("Mảnh nhớ")}</h3>
       <div className="ais-clues">
         {c.clues.map((k) => (
           <div key={k.id} className={`ais-clue is-${k.role}`}>
             <div className="ais-row-gap">
-              <span className="ais-chip ais-chip-muted">{k.role === "content" ? "nội dung" : "bối cảnh gặp"}</span>
-              <span className="ais-chip ais-chip-muted">{k.certainty === "firm" ? "chắc" : "mang máng"}</span>
+              <span className="ais-chip ais-chip-muted">{t(k.role === "content" ? "nội dung" : "bối cảnh gặp")}</span>
+              <span className="ais-chip ais-chip-muted">{t(k.certainty === "firm" ? "chắc" : "mang máng")}</span>
               {k.modality !== "text" ? <span className="ais-chip ais-chip-muted">{k.modality}</span> : null}
             </div>
             <div>{k.text}</div>
           </div>
         ))}
       </div>
-      {c.questions.length ? <h3>Câu hỏi thu hẹp</h3> : null}
+      {c.questions.length ? <h3>{t("Câu hỏi thu hẹp")}</h3> : null}
       {c.questions.map((q) => (
         <div key={q.id} className="ais-question">
           <div>{q.text}</div>
@@ -114,7 +117,7 @@ function ClueBoard({ c, onAnswer }: { c: Case; onAnswer: (q: string, key: string
               <button key={o.key} type="button" disabled={!!q.answer} className={q.answer === o.key ? "ais-btn" : "ais-btn-ghost"} onClick={() => onAnswer(q.id, o.key)}>{o.label}</button>
             ))}
           </div>
-          {q.answer ? <div className="ais-quiet">Đã ghi thành mảnh nhớ mới. Đối chiếu tự động với ứng viên cắm ở <NotPluggedBadge milestone="M5" /></div> : null}
+          {q.answer ? <div className="ais-quiet">{t("Đã ghi thành mảnh nhớ mới. Đối chiếu tự động với ứng viên cắm ở")} <NotPluggedBadge milestone="M5" /></div> : null}
         </div>
       ))}
     </section>
@@ -122,14 +125,15 @@ function ClueBoard({ c, onAnswer }: { c: Case; onAnswer: (q: string, key: string
 }
 
 function Notes({ c }: { c: Case }) {
+  const t = useT();
   if (!c.notes.length) return null;
   return (
-    <section className="ais-card" aria-label="Ghi chú chưa kiểm">
-      <h3>Ghi chú chưa kiểm</h3>
-      <p className="ais-footnote">Câu trả lời của pipeline cũ nằm riêng ở đây. Nó không được tính là bằng chứng và không đổi phán quyết nào.</p>
+    <section className="ais-card" aria-label={t("Ghi chú chưa kiểm")}>
+      <h3>{t("Ghi chú chưa kiểm")}</h3>
+      <p className="ais-footnote">{t("Câu trả lời của pipeline cũ nằm riêng ở đây. Nó không được tính là bằng chứng và không đổi phán quyết nào.")}</p>
       {c.notes.map((n) => (
         <article key={n.id} className="ais-note">
-          <div className="ais-quiet">{n.label} · {n.createdAt}</div>
+          <div className="ais-quiet">{t(n.label)} · {n.createdAt}</div>
           <div className="ais-note-text">{n.text}</div>
         </article>
       ))}
@@ -138,30 +142,33 @@ function Notes({ c }: { c: Case }) {
 }
 
 function Composer({ c, onAdd }: { c: Case; onAdd: (text: string) => void }) {
+  const t = useT();
   const [text, setText] = useState("");
-  const hint = c.niche === "movie" || c.niche === "music" ? "Thêm một mảnh nhớ, đúng lời bạn nhớ…"
+  const hint0 = c.niche === "movie" || c.niche === "music" ? "Thêm một mảnh nhớ, đúng lời bạn nhớ…"
     : c.niche === "shopping" || c.niche === "food" ? "Thêm một điều kiện (mặc định SOFT)…"
     : c.taskSpec.objective ? "Thêm một khẳng định hoặc câu hỏi con…" : "Bạn cần kiểm hay tìm gì?";
+  const hint = t(hint0);
   const submit = () => { if (text.trim()) { onAdd(text); setText(""); } };
   return (
     <footer className="ais-composer">
       <input
-        aria-label="Nhập"
+        aria-label={t("Nhập")}
         value={text}
         placeholder={hint}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter") submit(); }}
       />
-      <button type="button" className="ais-btn" onClick={submit}>Thêm</button>
-      <span className="ais-attach" title="Thả ảnh: chưa có"><button type="button" disabled>Ảnh</button><NotPluggedBadge milestone={slotMilestone("image")} /></span>
-      <span className="ais-attach" title="Thu âm: chưa có"><button type="button" disabled>Âm thanh</button><NotPluggedBadge milestone={slotMilestone("audio")} /></span>
-      <span className="ais-attach" title="Gõ nhịp: chưa có"><button type="button" disabled>Gõ nhịp</button><NotPluggedBadge milestone={slotMilestone("hum-beat")} /></span>
-      <span className="ais-attach" title="AT: chưa có"><button type="button" disabled>Làm rõ yêu cầu</button><NotPluggedBadge milestone={slotMilestone("at")} /></span>
+      <button type="button" className="ais-btn" onClick={submit}>{t("Thêm")}</button>
+      <span className="ais-attach" title={t("Thả ảnh: chưa có")}><button type="button" disabled>{t("Ảnh")}</button><NotPluggedBadge milestone={slotMilestone("image")} /></span>
+      <span className="ais-attach" title={t("Thu âm: chưa có")}><button type="button" disabled>{t("Âm thanh")}</button><NotPluggedBadge milestone={slotMilestone("audio")} /></span>
+      <span className="ais-attach" title={t("Gõ nhịp: chưa có")}><button type="button" disabled>{t("Gõ nhịp")}</button><NotPluggedBadge milestone={slotMilestone("hum-beat")} /></span>
+      <span className="ais-attach" title={t("AT: chưa có")}><button type="button" disabled>{t("Làm rõ yêu cầu")}</button><NotPluggedBadge milestone={slotMilestone("at")} /></span>
     </footer>
   );
 }
 
 export function Workbench({ registry, services, initialCases, store, capUsd = DEFAULT_CAP_USD, now = () => new Date().toISOString() }: WorkbenchProps) {
+  const t = useT();
   const [cases, setCases] = useState<Case[]>(initialCases);
   const [caseId, setCaseId] = useState<string>(initialCases[0]?.id ?? "");
   const [selected, setSelected] = useState<EntityRef | null>(null);
@@ -192,7 +199,7 @@ export function Workbench({ registry, services, initialCases, store, capUsd = DE
 
   const module = c ? registry.niche(c.niche) : undefined;
   const view = useMemo(() => (c && module ? module.view(c) : null), [c, module]);
-  if (!c || !module || !view) return <div className="ais-empty">Chưa có hồ sơ nào.</div>;
+  if (!c || !module || !view) return <div className="ais-empty">{t("Chưa có hồ sơ nào.")}</div>;
 
   const entity: EntityRef = selected ?? view.rows[0]?.ref ?? { kind: "case", id: c.id };
   const selectRow = (rowId: string) => {
@@ -214,10 +221,10 @@ export function Workbench({ registry, services, initialCases, store, capUsd = DE
       <header className="ais-head">
         <div className="ais-row-gap">
           <h1>Authority Integrity Search</h1>
-          {c.sample ? <span className="ais-chip ais-chip-muted">Hồ sơ mẫu · dữ liệu minh hoạ, không được lưu</span> : null}
+          {c.sample ? <span className="ais-chip ais-chip-muted">{t("Hồ sơ mẫu · dữ liệu minh hoạ, không được lưu")}</span> : null}
         </div>
         <div className="ais-row-gap">
-          <span className="ais-quiet">Độ sâu</span>
+          <span className="ais-quiet">{t("Độ sâu")}</span>
           {DEPTHS.map((d) => (
             <button key={d} type="button" className={c.taskSpec.depth === d ? "ais-btn" : "ais-btn-ghost"}
               onClick={() => update(c.id, (x) => ({ ...x, taskSpec: { ...x.taskSpec, depth: d } }))}>
@@ -228,8 +235,8 @@ export function Workbench({ registry, services, initialCases, store, capUsd = DE
         </div>
       </header>
       <div className="ais-body">
-        <nav className="ais-cases" aria-label="Hồ sơ">
-          <div className="ais-pane-title">Hồ sơ</div>
+        <nav className="ais-cases" aria-label={t("Hồ sơ")}>
+          <div className="ais-pane-title">{t("Hồ sơ")}</div>
           {groups.map(({ m, items }) => (
             <div key={m.id}>
               {items.map((x) => (
@@ -241,7 +248,7 @@ export function Workbench({ registry, services, initialCases, store, capUsd = DE
             </div>
           ))}
           <div className="ais-new-case">
-            <select aria-label="Ngách" value={newNiche} onChange={(e) => setNewNiche(e.target.value as NicheId)}>
+            <select aria-label={t("Ngách")} value={newNiche} onChange={(e) => setNewNiche(e.target.value as NicheId)}>
               {registry.listNiches().map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
             </select>
             <button type="button" className="ais-btn-ghost" onClick={() => {
@@ -251,7 +258,7 @@ export function Workbench({ registry, services, initialCases, store, capUsd = DE
               if (store) void store.save(created);
               setCaseId(created.id);
               setSelected(null);
-            }}>Hồ sơ mới</button>
+            }}>{t("Hồ sơ mới")}</button>
           </div>
           <SlotPanel registry={registry} store={store} />
         </nav>
@@ -260,8 +267,8 @@ export function Workbench({ registry, services, initialCases, store, capUsd = DE
           <ResultGrid view={view} selectedId={entity.id} onSelect={selectRow} />
           {entity.kind === "candidate" && c.candidates.find((k) => k.id === entity.id)?.status === "open" ? (
             <div className="ais-row-gap">
-              <button type="button" className="ais-btn-ghost" onClick={() => update(c.id, (x) => rejectCandidate(x, entity.id, now()))}>Loại ứng viên này</button>
-              <span className="ais-quiet">Ứng viên bị loại vẫn giữ lại trong hồ sơ, kèm lý do.</span>
+              <button type="button" className="ais-btn-ghost" onClick={() => update(c.id, (x) => rejectCandidate(x, entity.id, now()))}>{t("Loại ứng viên này")}</button>
+              <span className="ais-quiet">{t("Ứng viên bị loại vẫn giữ lại trong hồ sơ, kèm lý do.")}</span>
             </div>
           ) : null}
           <ClueBoard c={c} onAnswer={(q, k) => update(c.id, (x) => answerQuestion(x, q, k, now()))} />

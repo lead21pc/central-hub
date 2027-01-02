@@ -27,6 +27,7 @@ Not found is shown as INSUFFICIENT, never as FALSE.
 - **A table per niche.** Each niche is a module that declares its own columns. The workbench draws whatever the module declares.
 - **Details pane.** Shows the quote, its source, the read level, and the steps that can start from the selected row.
 - **Step queue.** Every action is a named step with an estimated price. A step runs only after you approve it. A turn is capped at **$1**; a step that would go over the cap, or whose price is unknown, is blocked.
+- **VI | EN switch** at the top right of the window changes the whole interface at once.
 - **Slots.** 16 places reserved for later milestones. An empty slot reads "Chưa cắm, Mx" (not plugged in yet, arrives in milestone Mx) instead of pretending to work.
 
 ## Roadmap
@@ -119,7 +120,7 @@ Application-managed keys are separated from settings. **Secrets you paste into c
 ## Limitations
 
 - 0.1.0 shows sample data. Sample rows marked with brackets, such as `[Sản phẩm A]`, are placeholders that show structure only.
-- The workbench interface is in Vietnamese only for now. The chat tab keeps English and Vietnamese.
+- The VI | EN switch at the top right changes the interface at once, in both tabs. Case content, source text, and your own words stay in the language they were written in.
 - Usage from workbench steps is not yet written to the usage panel; real cost per step arrives in M2.
 - Compatibility with every provider, every model, and every Windows 10/11 version has not been verified.
 - Budgets and timers cannot guarantee that a service stops billing after submission.
