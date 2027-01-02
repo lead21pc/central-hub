@@ -91,6 +91,8 @@ export interface LoopModelCall {
   input: string;
   schema: Record<string, unknown>;
   effort: "none" | "low";
+  /** Another model than the loop's, on the same profile, for calls a smaller model does well (AT). */
+  model?: string;
   signal?: AbortSignal;
 }
 
@@ -148,6 +150,10 @@ export interface CaseAdditions {
   sourceGroups?: Array<{ sourceId: string; originGroup: string }>;
   /** New verdicts of claims already in the case, with the quotes that carry them. Checked by the evidence rules. */
   claimUpdates?: Array<{ claimId: string; verdict: Verdict; quoteIds: string[]; readIds?: string[] }>;
+  /** AT's proposed TaskSpec. It replaces any earlier draft and applies only when you approve it. */
+  specDraft?: import("./types").TaskSpecDraft;
+  /** Results of code checks of offers against the case's conditions. Only `conditions` and `excluded` change. */
+  offerChecks?: Array<{ offerId: string; conditions: import("./types").Offer["conditions"]; excluded?: import("./types").Offer["excluded"] }>;
 }
 
 export interface TransformResult {

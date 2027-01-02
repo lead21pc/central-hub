@@ -91,8 +91,14 @@ function applyAdditions(c: Case, r: TransformResult): Case {
     }),
     candidates: [...c.candidates, ...(a.candidates ?? [])],
     matches: [...c.matches, ...(a.matches ?? [])],
-    offers: [...c.offers, ...(a.offers ?? [])],
+    offers: [...c.offers, ...(a.offers ?? [])].map((o) => {
+      const check = a.offerChecks?.find((x) => x.offerId === o.id);
+      if (!check) return o;
+      const { excluded: _old, ...rest } = o;
+      return { ...rest, conditions: check.conditions, ...(check.excluded ? { excluded: check.excluded } : {}) };
+    }),
     claims: c.claims,
+    ...(a.specDraft ? { specDraft: a.specDraft } : c.specDraft ? { specDraft: c.specDraft } : {}),
     ...(c.modelReads || a.modelReads ? { modelReads: [...(c.modelReads ?? []), ...(a.modelReads ?? [])] } : {}),
   };
   if (a.sourceGroups?.length) {

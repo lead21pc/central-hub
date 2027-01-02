@@ -27,8 +27,9 @@ describe("workbench", () => {
 
   it("shows every empty slot as not plugged, with its milestone", () => {
     const html = render(sampleCases());
-    for (const m of ["M2", "M3", "M4", "M5", "M6", "M7"]) expect(html).toContain(`Chưa cắm, ${m}`);
-    expect(html).toContain("5/16 đã cắm");
+    for (const m of ["M2", "M3", "M5", "M6", "M7"]) expect(html).toContain(`Chưa cắm, ${m}`);
+    expect(html).not.toContain("Chưa cắm, M4");
+    expect(html).toContain("7/16 đã cắm");
   });
 
   it("shows verdicts with their quote in the details pane", () => {

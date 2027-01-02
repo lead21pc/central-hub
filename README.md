@@ -8,7 +8,7 @@
 AIS was called Central Hub until version 1.1.0. Versions restart at **0.1.0** under the new name; see [History](#history) for how it got here and why the architecture changed.
 
 > [!NOTE]
-> 0.3.x is milestone M3 of the rebuild: the new AIS loop. It searches with Brave (after a separate confirmation for the paid call), reads each page once in full (PDF included, with a browser-header retry and the Wayback Machine copy when a site refuses), sends each page to the model once, keeps only findings whose quote is found in the stored page, computes verdicts in code, looks for counterevidence and an independent source, and stores cases and pages in SQLite. Steps from M4 on are visible but not plugged in yet, and say so. The previous pipeline still works in the **Hỏi đáp (pipeline cũ)** tab and as the **Hỏi nhanh** step. Windows only; the executable is not code-signed.
+> 0.4.0 is milestone M4 of the rebuild: AT and the package rules. **Làm rõ yêu cầu** has a small model (`gpt-6-luna`, no reasoning effort) turn what you typed into a TaskSpec draft that you approve or dismiss: the niche, the statements to check, the conditions with HARD or SOFT, and the fields the package still needs. Code, not the model, applies the rules: an allergy is always HARD and is checked by its words, a price limit is a number and a currency. In Shopping and Food the loop lists offers with checked quotes, and code greys out an offer that breaks a HARD condition, keeping it with the reason. It builds on M3 (0.3.x), the new AIS loop, which searches with Brave (after a separate confirmation for the paid call), reads each page once in full (PDF included, with a browser-header retry and the Wayback Machine copy when a site refuses), sends each page to the model once, keeps only findings whose quote is found in the stored page, computes verdicts in code, looks for counterevidence and an independent source, and stores cases and pages in SQLite. Steps from M5 on are visible but not plugged in yet, and say so. The previous pipeline still works in the **Hỏi đáp (pipeline cũ)** tab and as the **Hỏi nhanh** step. Windows only; the executable is not code-signed.
 
 ## Why it exists
 
@@ -29,6 +29,7 @@ Not found is shown as INSUFFICIENT, never as FALSE.
 - **Step queue.** Every action is a named step with an estimated price. A step runs only after you approve it. A turn is capped at **$1**; a step that would go over the cap, or whose price is unknown, is blocked.
 - **Sources and quotes.** Paste a URL to add a source. **Đọc trọn trang** reads it once, stores the text by sha-256 and records `full` (100%) or `partial` (with its share). Paste a quote from that page and **Kiểm đoạn trích** checks, in code, that it is in the stored text word for word (whitespace, Unicode forms, and typographic quotes and dashes are normalised; nothing else). A quote that is not found can never support a verdict.
 - **AIS loop.** **Đề xuất bước tiếp theo** proposes the next step in the order search, read, extract findings, counterevidence, independent source, within the depth (6, 12 or 24 page reads). Search results are leads with a snippet, never evidence. **Trích finding kèm trích dẫn** sends each stored page to the model once, in parts of 24,000 characters; a finding is kept only when its verbatim quote is in that page, and the case records how many parts the model saw. Copies of one article on different sites are grouped and count as one source. Verdicts come from quotes in code: both sides quoted is CONFLICTED, read but nothing quoted is INSUFFICIENT.
+- **AT and package rules.** **Làm rõ yêu cầu** drafts a TaskSpec from what you typed, with the fields still missing and the questions that fill them; nothing changes until you approve it, and a case that already has evidence keeps its niche. The rules for Technical, Shopping and Food are JSON files in `src/niches/rules`: required fields, condition kinds with their default strength and check, allergen words, priority order, and sales channels. An allergy is matched by whole words in the item name and the page read; a page that does not mention it leaves the condition unknown, never safe. **Kiểm điều kiện HARD** runs in code with 0 tokens, and **Phủ thêm kênh bán** searches the package's channels with one `site:` query each.
 - **Model for the loop.** Pick an API profile and a model with a price on file (default `gpt-6.1-terra`, no reasoning effort). The fixed rules go first so the provider's prompt cache can reuse them; cache writes and reads are priced separately.
 - **Page search.** Every page read is kept in a local SQLite full-text index; search it and add a hit as a source without fetching it again.
 - **Real cost.** Each finished step shows the measured cost next to the estimate, from the token usage the provider reports. Workbench usage is added to the usage ledger of the chat tab.
@@ -68,7 +69,7 @@ From the old concept, AIS keeps the AIS protocol's intent, the request-clarifyin
 | M1 (0.1.0) | Workbench, core data types, plug-in contracts, step queue with the $1 cap, sample cases, old pipeline as one step |
 | M2 (0.2.0) | Live cost measurement, read ledger with coverage, quote verification in code, baseline of the old pipeline |
 | M3 (0.3.0, 0.3.1) | New AIS loop (each page read once, only verified findings carried forward), Brave search, counterevidence, SQLite store |
-| M4 | AT: clarifying a weak request into a task spec you approve; package rules for Technical, Shopping, and Food |
+| M4 (0.4.0) | AT: clarifying a weak request into a task spec you approve; package rules for Technical, Shopping, and Food |
 | M5 | Clue ledger and narrowing questions for identification; TMDB, Wikidata, Wayback Machine, MusicBrainz |
 | M6 | Search by image, including an image generated from your description |
 | M7 | Search by sound: fingerprint, humming, beat and tempo, lyric transcription |
@@ -79,10 +80,10 @@ People-search OSINT (emails, usernames, IP addresses, faces) is out of scope.
 
 The code is under MPL-2.0. Each service below has its own terms, which bind whoever uses the key or the data, not the code license. AIS uses your own keys.
 
-| Service | Used for | Terms to know | In 0.3.0 |
+| Service | Used for | Terms to know | In 0.4.0 |
 | --- | --- | --- | --- |
-| OpenAI API (or another provider you configure) | Model steps | Paid per token by your account | Yes: loop steps and the old pipeline |
-| [Brave Search API](https://api-dashboard.search.brave.com/documentation/pricing) | Web search | Paid per request | Yes: search steps, each confirmed separately, and the old pipeline |
+| OpenAI API (or another provider you configure) | Model steps | Paid per token by your account | Yes: AT, loop steps and the old pipeline |
+| [Brave Search API](https://api-dashboard.search.brave.com/documentation/pricing) | Web search | Paid per request | Yes: search and sales-channel steps, each confirmed separately, and the old pipeline |
 | [TMDB](https://developer.themoviedb.org/docs/faq) | Film candidates and attributes | Free for non-commercial use with attribution; commercial use needs a license. Required notice: "This product uses the TMDB API but is not endorsed or certified by TMDB." | No (M5) |
 | [MusicBrainz](https://musicbrainz.readthedocs.io/en/latest/musicbrainz_database/index.html) | Songs, recordings, versions | Core data CC0; supplementary data CC BY-NC-SA 3.0 | No (M5) |
 | [AcoustID](https://en.wikipedia.org/wiki/AcoustID) | Audio fingerprint lookup | Free for non-commercial use | No (M7) |

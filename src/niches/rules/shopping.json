@@ -1,0 +1,29 @@
+{
+  "id": "shopping",
+  "label": "Shopping",
+  "niches": ["shopping"],
+  "required": [
+    { "id": "product", "label": "Sản phẩm", "question": "Bạn cần mua loại sản phẩm nào?" },
+    { "id": "budget", "label": "Ngân sách", "question": "Bạn chi tối đa bao nhiêu, theo đơn vị tiền nào?" },
+    { "id": "spec", "label": "Thông số bắt buộc", "question": "Có thông số nào bắt buộc phải có không, như dung tích, kích thước hay công suất?" }
+  ],
+  "conditionKinds": [
+    { "id": "budget", "label": "Giá tối đa", "strength": "HARD", "check": "max_price" },
+    { "id": "spec", "label": "Thông số bắt buộc", "strength": "HARD", "check": "quote" },
+    { "id": "stock", "label": "Còn hàng", "strength": "HARD", "check": "quote" },
+    { "id": "warranty", "label": "Bảo hành", "strength": "SOFT", "check": "quote" },
+    { "id": "seller", "label": "Người bán chính hãng", "strength": "SOFT", "check": "quote" },
+    { "id": "other", "label": "Điều kiện khác", "strength": "SOFT", "check": "quote" }
+  ],
+  "terms": {},
+  "priority": ["budget", "spec", "stock", "warranty", "seller", "other"],
+  "channels": [
+    { "id": "shopee", "label": "Shopee", "site": "shopee.vn" },
+    { "id": "lazada", "label": "Lazada", "site": "lazada.vn" },
+    { "id": "tiki", "label": "Tiki", "site": "tiki.vn" },
+    { "id": "tgdd", "label": "Thế Giới Di Động", "site": "thegioididong.com" },
+    { "id": "dmx", "label": "Điện Máy Xanh", "site": "dienmayxanh.com" },
+    { "id": "cellphones", "label": "CellphoneS", "site": "cellphones.com.vn" },
+    { "id": "fpt", "label": "FPT Shop", "site": "fptshop.com.vn" }
+  ]
+}
