@@ -9,7 +9,6 @@ import type {
   NicheId,
   Quote,
   ReadRecord,
-  Source,
 } from "./types";
 
 /* ---------- Result views: what a niche shows in the centre of the workbench ---------- */
@@ -20,7 +19,7 @@ export type Cell =
   | { kind: "match"; state: import("./types").MatchState }
   | { kind: "condition"; state: import("./types").ConditionState }
   | { kind: "origin"; origin: import("./types").CandidateOrigin }
-  | { kind: "read"; level: ReadRecord["level"] | "none"; coveragePct?: number }
+  | { kind: "read"; level: ReadRecord["level"] | "none"; coveragePct?: number | null }
   | { kind: "count"; n: number; label: string };
 
 export interface ResultColumn {
@@ -71,7 +70,20 @@ export interface LegacyAskResult {
 /** What the host app gives transforms. Each entry is optional: a missing service makes its step fail with a clear message. */
 export interface Services {
   legacyAsk?: (question: string, signal?: AbortSignal) => Promise<LegacyAskResult>;
+  /** Fetch a page once and store its text by hash. Backed by the "page-reader" source adapter. */
+  readPage?: (url: string, signal?: AbortSignal) => Promise<ReadPageResult>;
+  /** Page texts as read, by hash. Quotes are checked against these, never a new fetch. */
+  pages?: import("./read/pageStore").PageStore;
   now?: () => string;
+}
+
+export interface ReadPageResult {
+  finalUrl: string;
+  text: string;
+  pageHash: string;
+  level: Extract<ReadRecord["level"], "full" | "partial">;
+  coveragePct: number | null;
+  note?: string;
 }
 
 export interface TransformContext {
@@ -91,11 +103,15 @@ export interface CaseAdditions {
   candidates?: Case["candidates"];
   matches?: Case["matches"];
   offers?: Case["offers"];
+  /** Results of code checks on quotes already in the case. Only `verified` and `offset` change. */
+  quoteChecks?: Array<{ quoteId: string; verified: Quote["verified"]; offset?: number }>;
 }
 
 export interface TransformResult {
   add: CaseAdditions;
   actualUsd: number;
+  /** How actualUsd was measured, shown beside the estimate. */
+  actualBasis?: string;
   log: string[];
 }
 
@@ -117,18 +133,12 @@ export interface Transform {
 
 /* ---------- Source adapters and verifiers ---------- */
 
-export interface FetchedPage {
-  source: Source;
-  read: ReadRecord;
-  text: string;
-}
-
 export interface SourceAdapter {
   id: string;
   label: string;
   milestone: Milestone;
   thirdParty?: string;
-  fetch?: (target: string, signal?: AbortSignal) => Promise<FetchedPage>;
+  fetch?: (target: string, signal?: AbortSignal) => Promise<ReadPageResult>;
 }
 
 export interface Verifier {

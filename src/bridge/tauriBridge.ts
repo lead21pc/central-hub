@@ -191,6 +191,10 @@ export interface SafeFetchResult {
   contentType: string;
   body: string;
   truncated: boolean;
+  /** Bytes received before decoding (native builds from 0.2.0). */
+  receivedBytes?: number;
+  /** Content-Length the server announced, if any. */
+  totalBytes?: number | null;
 }
 
 export async function getAppDataDir(): Promise<string> {

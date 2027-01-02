@@ -8,7 +8,7 @@
 AIS was called Central Hub until version 1.1.0. Versions restart at **0.1.0** under the new name.
 
 > [!NOTE]
-> 0.1.0 is milestone M1 of the rebuild: the new workbench and the framework behind it, shown with sample cases. Most search steps are visible in the interface but not plugged in yet, and say so. The previous pipeline still works in the **Hỏi đáp (pipeline cũ)** tab and as the **Hỏi nhanh** step. Windows only; the executable is not code-signed.
+> 0.2.0 is milestone M2 of the rebuild. On top of the M1 workbench it reads pages for real (with the share read), checks quotes against the stored page text in code, shows the real cost of each step beside its estimate, and adds a baseline measurement of the old pipeline over ten fixed cases. Search steps from M3 on are visible but not plugged in yet, and say so. The previous pipeline still works in the **Hỏi đáp (pipeline cũ)** tab and as the **Hỏi nhanh** step. Windows only; the executable is not code-signed.
 
 ## Why it exists
 
@@ -27,6 +27,9 @@ Not found is shown as INSUFFICIENT, never as FALSE.
 - **A table per niche.** Each niche is a module that declares its own columns. The workbench draws whatever the module declares.
 - **Details pane.** Shows the quote, its source, the read level, and the steps that can start from the selected row.
 - **Step queue.** Every action is a named step with an estimated price. A step runs only after you approve it. A turn is capped at **$1**; a step that would go over the cap, or whose price is unknown, is blocked.
+- **Sources and quotes.** Paste a URL to add a source. **Đọc trọn trang** reads it once, stores the text by sha-256 and records `full` (100%) or `partial` (with its share). Paste a quote from that page and **Kiểm đoạn trích** checks, in code, that it is in the stored text word for word (whitespace, Unicode forms, and typographic quotes and dashes are normalised; nothing else). A quote that is not found can never support a verdict.
+- **Real cost.** Each finished step shows the measured cost next to the estimate, from the token usage the provider reports. Workbench usage is added to the usage ledger of the chat tab.
+- **Đo baseline tab.** Runs ten fixed cases through the old pipeline with your saved main profile (the key stays in Windows Credential Manager), stops each case at the $1 cap, and produces a Markdown and JSON report: time, cost, reads, and the four failures counted by code from the trace. The report contains the answers: review it before sharing.
 - **VI | EN switch** at the top right of the window changes the whole interface at once.
 - **Slots.** 16 places reserved for later milestones. An empty slot reads "Chưa cắm, Mx" (not plugged in yet, arrives in milestone Mx) instead of pretending to work.
 
@@ -35,7 +38,7 @@ Not found is shown as INSUFFICIENT, never as FALSE.
 | Milestone | Brings |
 | --- | --- |
 | M1 (0.1.0) | Workbench, core data types, plug-in contracts, step queue with the $1 cap, sample cases, old pipeline as one step |
-| M2 | Live cost measurement, read ledger with coverage, quote verification in code |
+| M2 (0.2.0) | Live cost measurement, read ledger with coverage, quote verification in code, baseline of the old pipeline |
 | M3 | New AIS loop (each page read once, only verified findings carried forward), Brave search, counterevidence, SQLite store |
 | M4 | AT: clarifying a weak request into a task spec you approve; package rules for Technical, Shopping, and Food |
 | M5 | Clue ledger and narrowing questions for identification; TMDB, Wikidata, Wayback Machine, MusicBrainz |

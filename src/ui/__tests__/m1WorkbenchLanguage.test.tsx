@@ -1,4 +1,6 @@
 import { readFileSync, readdirSync } from "node:fs";
+import { FAILURE_LABEL } from "../../measure/baseline";
+import { BASELINE_CASES } from "../../measure/baselineCases";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -43,7 +45,7 @@ describe("workbench language switch", () => {
   });
 
   it("has an English entry for every Vietnamese interface string", () => {
-    const dirs = ["src/ui/workbench", "src/ui/evidence"];
+    const dirs = ["src/ui/workbench", "src/ui/evidence", "src/ui/measure"];
     const keys = new Set<string>();
     for (const d of dirs) {
       for (const f of readdirSync(d).filter((x) => x.endsWith(".tsx") && x !== "text.tsx")) {
@@ -54,6 +56,8 @@ describe("workbench language switch", () => {
     }
     TRANSFORMS.forEach((x) => { keys.add(x.label); keys.add(x.description); keys.add(x.estimate({} as never, []).basis); });
     SLOTS.forEach((s) => keys.add(s.label));
+    BASELINE_CASES.forEach((c) => keys.add(c.probes));
+    Object.values(FAILURE_LABEL).forEach((l) => keys.add(l));
     const reg = createDefaultRegistry();
     for (const c of sampleCases()) {
       const v = reg.niche(c.niche)!.view(c);

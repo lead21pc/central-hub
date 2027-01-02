@@ -71,6 +71,20 @@ function toneClass(tone: SummaryTone): string {
   }
 }
 
+/** A page that was cut is "partly read" with its share, never "page read". */
+function sourceReadText(
+  source: { readLevel: AisReadLevel; coveragePct?: number | null; error?: string },
+  t: ReturnType<typeof useUiText>["t"],
+  owned: ReturnType<typeof useUiText>["owned"],
+): string {
+  if (source.readLevel === "extracted_page") {
+    if (source.coveragePct === null) return t("Đọc một phần, không rõ %");
+    if (source.coveragePct !== undefined && source.coveragePct < 100) return t("Đọc một phần {0}%", String(Math.floor(source.coveragePct)));
+    if (source.coveragePct === undefined && /truncated/i.test(source.error ?? "")) return t("Đọc một phần, không rõ %");
+  }
+  return owned(readLevelLabel(source.readLevel));
+}
+
 function readLevelLabel(level: AisReadLevel): string {
   switch (level) {
     case "extracted_page":
@@ -282,7 +296,7 @@ export function CurrentTraceView({
             label={source.title || source.url}
             onOpenExternalLink={onOpenExternalLink}
           />
-          {" · "}{owned(readLevelLabel(source.readLevel))}
+          {" · "}{sourceReadText(source, t, owned)}
           {source.snippet && <div>{source.snippet}</div>}
           {source.error && <div>{source.error}</div>}
         </div>)}
@@ -489,7 +503,7 @@ export function LegacyTraceView({ trace }: { trace: import("../hub/legacyTrace")
                     <strong>{t("Nguồn quan sát được (")}{detail.ais.observedSources.length}):</strong>
                     {detail.ais.observedSources.map((s) => (
                       <div key={`obs-${s.index}-${s.url}`}>
-                        [S{s.index}] <span className="chip">{owned(readLevelLabel(s.readLevel))}</span>{" "}
+                        [S{s.index}] <span className="chip">{sourceReadText(s, t, owned)}</span>{" "}
                         {s.title} — <code>{s.url}</code>
                       </div>
                     ))}

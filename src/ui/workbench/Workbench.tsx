@@ -3,12 +3,13 @@ import type { Registry, Services } from "../../core/registry";
 import { SLOTS } from "../../core/slots";
 import { approveStep, DEFAULT_CAP_USD, proposeStep, runStep, skipStep, startNewTurn } from "../../core/steps/engine";
 import type { CaseStore } from "../../core/store/caseStore";
-import type { Case, Depth, EntityRef, NicheId } from "../../core/types";
+import type { Case, Depth, EntityRef, NicheId, Quote, Source } from "../../core/types";
 import { DEPTH_STEP_BUDGET } from "../../core/types";
 import { NotPluggedBadge } from "../evidence/chips";
 import { ResultGrid } from "../evidence/ResultGrid";
 import { DetailsPane } from "./DetailsPane";
 import { SlotPanel } from "./SlotPanel";
+import { SourceBoard } from "./SourceBoard";
 import { CostMeter, StepQueue } from "./StepQueue";
 import { useT } from "./text";
 
@@ -35,10 +36,34 @@ export function emptyCase(niche: NicheId, now: string, registry: Registry): Case
   };
 }
 
+/** A pasted URL becomes a source in any niche. Nothing is read until a read step runs. */
+export function addSource(c: Case, url: string, now: string): Case {
+  let u: URL;
+  try { u = new URL(url.trim()); } catch { return c; }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return c;
+  if (c.sources.some((s) => s.url === u.href)) return c;
+  const host = u.hostname.replace(/^www\./, "");
+  const source: Source = { id: `src_${c.sources.length + 1}_${Date.parse(now).toString(36)}`, url: u.href, title: u.href, publisher: host, originGroup: host, authority: "unknown" };
+  return { ...c, sources: [...c.sources, source], updatedAt: now };
+}
+
+/**
+ * A quote the user copied from a page the app has read. It starts unchecked; only the verify step,
+ * in code, can mark it as found. It attaches to the latest read of that source that has page text.
+ */
+export function addQuote(c: Case, sourceId: string, text: string, now: string): Case {
+  const t = text.trim();
+  const read = [...c.reads].reverse().find((r) => r.sourceId === sourceId && r.how === "app" && r.pageHash && (r.level === "full" || r.level === "partial"));
+  if (!t || !read) return c;
+  const quote: Quote = { id: `q_${c.quotes.length + 1}_${Date.parse(now).toString(36)}`, readRecordId: read.id, text: t, verified: "unchecked" };
+  return { ...c, quotes: [...c.quotes, quote], updatedAt: now };
+}
+
 /** Add what the user typed to the case, in the shape the niche uses. Text is stored as typed. */
 export function addEntry(c: Case, text: string, now: string): Case {
   const t = text.trim();
   if (!t) return c;
+  if (/^https?:\/\/\S+$/i.test(t)) return addSource(c, t, now);
   const n = Date.parse(now).toString(36);
   if (c.niche === "movie" || c.niche === "music") {
     return { ...c, clues: [...c.clues, { id: `C${c.clues.length + 1}_${n}`, text: t, role: "content", certainty: "fuzzy", modality: "text" }], updatedAt: now };
@@ -272,10 +297,11 @@ export function Workbench({ registry, services, initialCases, store, capUsd = DE
             </div>
           ) : null}
           <ClueBoard c={c} onAnswer={(q, k) => update(c.id, (x) => answerQuestion(x, q, k, now()))} />
+          <SourceBoard c={c} selectedId={entity.kind === "source" ? entity.id : undefined} onSelect={(id) => setSelected({ kind: "source", id })} />
           <StepQueue c={c} onApprove={(id) => void approve(id)} onSkip={(id) => update(c.id, (x) => skipStep(x, id))} />
           <Notes c={c} />
         </main>
-        <DetailsPane c={c} entity={entity} registry={registry} onQueue={queue} />
+        <DetailsPane c={c} entity={entity} registry={registry} onQueue={queue} onAddQuote={(sourceId, text) => update(c.id, (x) => addQuote(x, sourceId, text, now()))} />
       </div>
       <Composer c={c} onAdd={(text) => update(c.id, (x) => addEntry(x, text, now()))} />
     </div>

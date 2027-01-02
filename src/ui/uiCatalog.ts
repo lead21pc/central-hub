@@ -227,6 +227,8 @@ export const EN = {
   "không có dữ liệu": "no data",
   "in {0} · out {1} · tổng {2}{3}": "in {0} · out {1} · total {2}{3}",
   "Đã đọc trang": "Page read",
+  "Đọc một phần {0}%": "Partly read, {0}%",
+  "Đọc một phần, không rõ %": "Partly read, share unknown",
   "Đã đọc (CLI)": "Read (CLI)",
   "Chỉ snippet": "Snippet only",
   "Hit tìm kiếm (chưa đọc)": "Search hit (not read)",

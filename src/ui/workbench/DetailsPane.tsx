@@ -5,10 +5,12 @@ import { transformPlugged } from "../../core/registry";
 import type { Case, EntityRef } from "../../core/types";
 import { MatchChip, NotPluggedBadge, OriginChip, VerdictChip } from "../evidence/chips";
 import { QuoteView, SourceLine } from "../evidence/QuoteView";
+import { SourceDetails } from "./SourceBoard";
 import { useT } from "./text";
 
-function Evidence({ c, entity }: { c: Case; entity: EntityRef }) {
+function Evidence({ c, entity, onAddQuote }: { c: Case; entity: EntityRef; onAddQuote?: (sourceId: string, text: string) => void }) {
   const t = useT();
+  if (entity.kind === "source") return <SourceDetails c={c} sourceId={entity.id} onAddQuote={onAddQuote} />;
   if (entity.kind === "claim") {
     const claim = c.claims.find((x) => x.id === entity.id);
     if (!claim) return null;
@@ -67,15 +69,15 @@ function Evidence({ c, entity }: { c: Case; entity: EntityRef }) {
   return <p className="ais-quiet">{c.taskSpec.objective}</p>;
 }
 
-export function DetailsPane(props: { c: Case; entity: EntityRef; registry: Registry; onQueue: (transformId: string) => void }) {
-  const { c, entity, registry, onQueue } = props;
+export function DetailsPane(props: { c: Case; entity: EntityRef; registry: Registry; onQueue: (transformId: string) => void; onAddQuote?: (sourceId: string, text: string) => void }) {
+  const { c, entity, registry, onQueue, onAddQuote } = props;
   const t = useT();
   const suggestions = registry.suggestionsFor(entity, c.niche);
   const violations = validateCase(c).filter((v) => v.entityId === entity.id || v.entityId.startsWith(`${entity.id}:`));
   return (
     <aside className="ais-details" aria-label={t("Chi tiết")}>
       <div className="ais-pane-title">{t("Chi tiết")}</div>
-      <Evidence c={c} entity={entity} />
+      <Evidence c={c} entity={entity} onAddQuote={onAddQuote} />
       {violations.length ? (
         <div className="ais-violation" role="alert">
           {violations.map((v, i) => <div key={i}>{t("Vi phạm luật")} {v.rule}: {v.message}</div>)}

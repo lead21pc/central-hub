@@ -833,6 +833,11 @@ pub struct SafeFetchResult {
     pub content_type: String,
     pub body: String,
     pub truncated: bool,
+    /// Bytes of the body that were received, before decoding.
+    pub received_bytes: usize,
+    /// Content-Length announced by the server, when it announced one. Lets the app show how much
+    /// of a truncated page was read.
+    pub total_bytes: Option<u64>,
 }
 
 #[tauri::command]
@@ -985,6 +990,7 @@ where
             return Err(format!("Unsupported content type: {shown}"));
         }
 
+        let total_bytes = resp.content_length();
         let mut buf: Vec<u8> = Vec::new();
         let mut truncated = false;
         let mut stream = resp.bytes_stream();
@@ -1014,6 +1020,7 @@ where
             buf.extend_from_slice(&chunk);
         }
 
+        let received_bytes = buf.len();
         let body = decode_page_body(&buf, &content_type);
         return Ok(SafeFetchResult {
             final_url: current.to_string(),
@@ -1021,6 +1028,8 @@ where
             content_type,
             body,
             truncated,
+            received_bytes,
+            total_bytes,
         });
     }
 

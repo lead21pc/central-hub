@@ -1,3 +1,4 @@
+import { cutCoverage, measureCoverage } from "../core/read/readLedger";
 import { APPLICATION_CONTEXT, SPECIALISTS } from "./applicationContext";
 import { applyEvaluations, informationUrl, INITIAL_PROPOSAL_SCHEMA, RESEARCH_PROPOSAL_SCHEMA, parseProposal, PROTOCOL, unreadUrls, validateResult, type Proposal } from "./informationProtocol";
 import type { InformationAttempt, InformationSource, Task } from "./taskState";
@@ -327,7 +328,8 @@ export async function runCentralHubTurn(input: RunTurnInput): Promise<RunTurnRes
             source = { id: `${need.id}:S${sources.filter((s) => s.evidenceNeedId === need.id).length + 1}`, evidenceNeedId: need.id, index: sources.length + 1, title: finalUrl, url: finalUrl, readLevel: "extracted_page" };
             sources.push(source);
           }
-          Object.assign(source, { content, url: finalUrl, readAttemptId: attempt.id, readLevel: "extracted_page", error: page.truncated ? "Source content truncated by transport"
+          const coveragePct = page.truncated ? measureCoverage(page).coveragePct : cutCoverage(content.length, fullLength);
+          Object.assign(source, { content, url: finalUrl, readAttemptId: attempt.id, readLevel: "extracted_page", coveragePct, error: page.truncated ? "Source content truncated by transport"
             : fullLength > MAX_CLEAN_PAGE_CHARS ? `Source content truncated to the first ${MAX_CLEAN_PAGE_CHARS} of ${fullLength} characters` : undefined });
         }
         return;

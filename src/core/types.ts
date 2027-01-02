@@ -88,8 +88,13 @@ export interface ReadRecord {
   id: string;
   sourceId: string;
   level: ReadLevel;
-  /** Share of the page text that was read, 0..100. "full" is always 100. */
-  coveragePct: number;
+  /**
+   * Share of the page that was read, 0..100. "full" is always 100. null only for "partial":
+   * the transport stopped before the end and the server did not say how long the page was.
+   */
+  coveragePct: number | null;
+  /** Length of the stored page text, in characters. */
+  pageChars?: number;
   /** sha-256 of the page text as read. Empty when nothing was fetched. */
   pageHash: string;
   readAt: string;
@@ -179,6 +184,8 @@ export interface Step {
   inputIds: string[];
   estimate: CostEstimate;
   actualUsd?: number;
+  /** Where the actual cost came from, e.g. token usage the provider reported. */
+  actualBasis?: string;
   status: StepStatus;
   log: string[];
   createdAt: string;

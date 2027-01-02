@@ -29,7 +29,7 @@ const v = (id: string) => (reg: Registry): SlotState => {
 /** The 16 places that later milestones fill. The workbench shows each empty one as "chưa cắm, Mx". */
 export const SLOTS: Slot[] = [
   { id: "legacy-ask", label: "Hỏi nhanh (pipeline cũ)", kind: "transform", milestone: "M1", probe: t("legacy-ask") },
-  { id: "real-cost", label: "Chi phí thật từng bước", kind: "estimator", milestone: "M2", probe: () => "sample" },
+  { id: "real-cost", label: "Chi phí thật từng bước", kind: "estimator", milestone: "M2", probe: () => "plugged" },
   { id: "read-page", label: "Đọc trang, ghi % đã đọc", kind: "source", milestone: "M2", probe: a("page-reader") },
   { id: "verify-quote", label: "Kiểm đoạn trích", kind: "verifier", milestone: "M2", probe: v("quote-in-page") },
   { id: "brave", label: "Tìm qua Brave", kind: "source", milestone: "M3", probe: a("brave") },

@@ -1,7 +1,7 @@
 import { makeUiText, UiLanguageContext } from "./ui/i18n";
 import { AisTimer } from "./ui/AisTimer";
 import { UsagePanel } from "./ui/UsagePanel";
-import { assertLocalBudget, budgetStatus, EMPTY_LEDGER, resolveLoadedUsageLedger, upsertUsage, type UsageLedger } from "./hub/usageLedger";
+import { assertLocalBudget, budgetStatus, EMPTY_LEDGER, parseUsageLedger, resolveLoadedUsageLedger, upsertUsage, type UsageLedger } from "./hub/usageLedger";
 import { loadUsageLedgerEnvelope, saveUsageLedger } from "./bridge/tauriBridge";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -102,6 +102,24 @@ function toSafeFilenameSlug(raw: string): string {
   return cleaned || "cuoc-tro-chuyen";
 }
 
+/**
+ * Save the ledger without dropping records another tab added since it was loaded (the workbench
+ * writes its own usage). Records are only ever added, so a merge by id is safe. If the saved file
+ * cannot be parsed, the in-memory ledger is saved as before.
+ */
+async function saveMergedLedger(snapshot: UsageLedger, onMerged: (merged: UsageLedger) => void): Promise<void> {
+  let toSave = snapshot;
+  try {
+    const saved = parseUsageLedger((await loadUsageLedgerEnvelope()).raw);
+    if (saved.records.some((r) => !snapshot.records.some((x) => x.id === r.id))) {
+      toSave = upsertUsage(saved, snapshot.records);
+      if (snapshot.incompleteBefore && (!toSave.incompleteBefore || toSave.incompleteBefore < snapshot.incompleteBefore)) toSave.incompleteBefore = snapshot.incompleteBefore;
+      onMerged(toSave);
+    }
+  } catch { /* unreadable saved ledger: keep the in-memory one */ }
+  await saveUsageLedger(toSave);
+}
+
 export interface AppProps {
   /** Language chosen with the switch at the top right of the window. It wins over the saved setting. */
   uiLanguage?: "en" | "vi";
@@ -121,7 +139,9 @@ export function App({ uiLanguage: languageOverride, onUiLanguageChange }: AppPro
   const persistLedger = () => {
     if (!ledgerReadyRef.current) return Promise.resolve();
     const snapshot = ledgerRef.current;
-    ledgerQueueRef.current = ledgerQueueRef.current.then(() => saveUsageLedger(snapshot)).then(
+    ledgerQueueRef.current = ledgerQueueRef.current.then(() => saveMergedLedger(snapshot, (merged) => {
+      ledgerRef.current = upsertUsage(ledgerRef.current, merged.records); setLedger(ledgerRef.current);
+    })).then(
       () => setLedgerError(null), (error) => setLedgerError(String(error)));
     return ledgerQueueRef.current;
   };

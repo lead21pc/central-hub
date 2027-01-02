@@ -160,11 +160,11 @@ describe("legacy ask step", () => {
 });
 
 describe("slots", () => {
-  it("lists 16 slots and only the legacy step is plugged in M1", () => {
+  it("lists 16 slots; outside the desktop app the legacy step, real cost and quote checks are plugged", () => {
     const reg = createDefaultRegistry();
     expect(SLOTS).toHaveLength(16);
     const plugged = SLOTS.filter((s) => s.probe(reg) === "plugged").map((s) => s.id);
-    expect(plugged).toEqual(["legacy-ask"]);
+    expect(plugged).toEqual(["legacy-ask", "real-cost", "verify-quote"]);
   });
 });
 

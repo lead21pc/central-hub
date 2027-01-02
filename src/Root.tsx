@@ -3,8 +3,15 @@ import { App } from "./App";
 import { createDefaultRegistry } from "./core/defaultRegistry";
 import type { Services } from "./core/registry";
 import { JsonLocalCaseStore } from "./core/store/caseStore";
+import { LocalPageStore } from "./core/read/pageStore";
+import { safeFetchWebPage } from "./bridge/tauriBridge";
+import { createPageReader } from "./sources/pageReader";
 import { sampleCases } from "./niches/fixtures";
-import { legacyAskViaTauri } from "./transforms/legacyAskService";
+import { legacyAskViaTauri, runLegacyTurnViaTauri } from "./transforms/legacyAskService";
+import { DEFAULT_CAP_USD } from "./core/steps/engine";
+import type { RunTurn } from "./measure/baseline";
+import { MeasurePanel } from "./ui/measure/MeasurePanel";
+import { APP_VERSION } from "./version";
 import type { UiLanguage } from "./hub/types";
 import { LANGUAGE_STORAGE_KEY, translate, WorkbenchLanguage } from "./ui/workbench/text";
 import { Workbench } from "./ui/workbench/Workbench";
@@ -12,7 +19,7 @@ import "./ui/workbench/workbench.css";
 
 const inTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-type Tab = "workbench" | "chat";
+type Tab = "workbench" | "measure" | "chat";
 
 function initialLanguage(): UiLanguage {
   try {
@@ -40,12 +47,18 @@ export function LanguageSwitch({ value, onChange }: { value: UiLanguage; onChang
  * stays mounted, so a running turn is not lost when switching back.
  */
 export function Root() {
-  const [tab, setTab] = useState<Tab>(() => (new URLSearchParams(window.location.search).get("tab") === "chat" ? "chat" : "workbench"));
+  const [tab, setTab] = useState<Tab>(() => {
+    const q = new URLSearchParams(window.location.search).get("tab");
+    return q === "chat" || q === "measure" ? q : "workbench";
+  });
   const [chatMounted, setChatMounted] = useState(tab === "chat");
-  const registry = useMemo(() => createDefaultRegistry(), []);
+  const pages = useMemo(() => new LocalPageStore(window.localStorage), []);
+  const readPage = useMemo(() => (inTauri() ? createPageReader(safeFetchWebPage, pages) : undefined), [pages]);
+  const registry = useMemo(() => createDefaultRegistry({ readPage }), [readPage]);
   const store = useMemo(() => new JsonLocalCaseStore(window.localStorage), []);
-  const services = useMemo<Services>(() => (inTauri() ? { legacyAsk: legacyAskViaTauri } : {}), []);
+  const services = useMemo<Services>(() => ({ pages, ...(inTauri() ? { legacyAsk: legacyAskViaTauri, readPage } : {}) }), [pages, readPage]);
   const cases = useMemo(() => sampleCases(), []);
+  const runTurn = useMemo<RunTurn | undefined>(() => (inTauri() ? async (q, signal) => runLegacyTurnViaTauri(q, "baseline", signal, DEFAULT_CAP_USD) : undefined), []);
   const [lang, setLang] = useState<UiLanguage>(initialLanguage);
   const changeLang = (l: UiLanguage) => {
     setLang(l);
@@ -59,12 +72,16 @@ export function Root() {
         <div className="ais-tabs">
           <div role="tablist" className="ais-tablist">
             <button type="button" role="tab" aria-selected={tab === "workbench"} className={tab === "workbench" ? "is-active" : undefined} onClick={() => open("workbench")}>{translate(lang, "Bàn làm việc")}</button>
+            <button type="button" role="tab" aria-selected={tab === "measure"} className={tab === "measure" ? "is-active" : undefined} onClick={() => open("measure")}>{translate(lang, "Đo baseline")}</button>
             <button type="button" role="tab" aria-selected={tab === "chat"} className={tab === "chat" ? "is-active" : undefined} onClick={() => open("chat")}>{translate(lang, "Hỏi đáp (pipeline cũ)")}</button>
           </div>
           <LanguageSwitch value={lang} onChange={changeLang} />
         </div>
         <div className="ais-tab-body" hidden={tab !== "workbench"}>
           <Workbench registry={registry} services={services} initialCases={cases} store={store} />
+        </div>
+        <div className="ais-tab-body ais-measure-tab" hidden={tab !== "measure"}>
+          <MeasurePanel runTurn={runTurn} storage={window.localStorage} appVersion={APP_VERSION} />
         </div>
         {chatMounted ? <div className="ais-tab-body ais-chat-tab" hidden={tab !== "chat"}><App uiLanguage={lang} onUiLanguageChange={changeLang} /></div> : null}
       </div>

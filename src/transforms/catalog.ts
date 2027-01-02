@@ -1,6 +1,7 @@
 import { estimateModelStep, modelCostUsd, SERVICE_PRICES } from "../core/pricing";
 import type { Transform } from "../core/registry";
 import type { Case, CostEstimate, EntityRef } from "../core/types";
+import { readPage, verifyQuote } from "./readAndVerify";
 
 const free = (basis: string): CostEstimate => ({ usd: 0, basis });
 const unknownPrice = (basis: string, thirdParty?: string): CostEstimate => ({ usd: 0, basis, unknown: true, ...(thirdParty ? { thirdParty } : {}) });
@@ -52,11 +53,12 @@ export const legacyAsk: Transform = {
     const now = ctx.services.now?.() ?? new Date().toISOString();
     return {
       add: { notes: [{ id: `note_${Date.parse(now).toString(36)}`, label: `Pipeline cũ · ${result.model} · chưa kiểm`, text: result.answer, createdAt: now }] },
-      actualUsd: usd ?? 0,
+      actualUsd: usd ?? LEGACY_ASK_ESTIMATE.usd,
+      actualBasis: usd === null ? "No price on file for this model: counted at the estimate" : "Token usage reported by the provider",
       log: [
         `Model ${result.model}.`,
         usage ? `${usage.inputTokens} input, ${usage.outputTokens} output tokens.` : "The provider reported no token usage.",
-        usd === null ? "No price on file for this model: cost recorded as $0, check the provider bill." : `Cost $${usd.toFixed(4)}.`,
+        usd === null ? "No price on file for this model: counted at the estimate, check the provider bill." : `Cost $${usd.toFixed(4)}.`,
       ],
     };
   },
@@ -66,8 +68,8 @@ const notYet = (t: Omit<Transform, "run">): Transform => t;
 
 export const TRANSFORMS: Transform[] = [
   legacyAsk,
-  notYet({ id: "read-page", label: "Đọc trọn trang, ghi % đã đọc", description: "Đọc trang một lần, lưu hash và mức đọc.", appliesTo: ["source", "claim", "candidate", "offer"], niches: "all", milestone: "M2", estimate: () => estimateModelStep("gpt-6.1-terra", 10_000, 600) }),
-  notYet({ id: "verify-quote", label: "Kiểm đoạn trích có thật trong trang", description: "So đoạn trích với văn bản trang đã lưu. Chạy bằng mã.", appliesTo: ["claim", "candidate", "offer"], niches: "all", milestone: "M2", estimate: () => free("Runs in code, 0 tokens") }),
+  readPage,
+  verifyQuote,
   notYet({ id: "brave-search", label: "Tìm qua Brave", description: "Bốn truy vấn, chỉ trả về ứng viên nguồn, chưa tính là đã đọc.", appliesTo: ["case", "claim", "candidate", "clue"], niches: "all", milestone: "M3", estimate: () => brave(4) }),
   notYet({ id: "find-counterevidence", label: "Tìm phản chứng", description: "Tìm nguồn nói ngược lại.", appliesTo: ["claim", "candidate"], niches: "all", milestone: "M3", estimate: () => plus(brave(2), estimateModelStep("gpt-6.1-terra", 12_000, 600)) }),
   notYet({ id: "find-independent-source", label: "Tìm nguồn độc lập", description: "Tìm nguồn khác gốc với nguồn đã có.", appliesTo: ["claim", "candidate", "offer"], niches: "all", milestone: "M3", estimate: () => plus(brave(2), estimateModelStep("gpt-6.1-terra", 12_000, 600)) }),

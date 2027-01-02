@@ -29,8 +29,8 @@ export function QuoteView({ c, quoteId }: { c: Case; quoteId: string }) {
       <blockquote>“{quote.text}”</blockquote>
       <figcaption>
         {read ? <SourceLine c={c} readId={read.id} /> : null}
-        <span className="ais-quiet">
-          {t(quote.verified === "verified" ? "Đã kiểm: có trong trang." : quote.verified === "not_found" ? "Không tìm thấy trong trang đã lưu." : "Chưa kiểm bằng mã (M2).")}
+        <span className={quote.verified === "verified" ? "ais-chip ais-chip-ok" : quote.verified === "not_found" ? "ais-chip ais-chip-bad" : "ais-quiet"}>
+          {t(quote.verified === "verified" ? "Đã kiểm: có trong trang." : quote.verified === "not_found" ? "Không tìm thấy trong trang đã lưu." : "Chưa kiểm bằng mã.")}
         </span>
       </figcaption>
     </figure>
