@@ -5,10 +5,10 @@
 
 **A Windows desktop app for honest search: every verdict is tied to a verbatim quote from a page that was actually read, and every paid step waits for your approval.**
 
-AIS was called Central Hub until version 1.1.0. Versions restart at **0.1.0** under the new name.
+AIS was called Central Hub until version 1.1.0. Versions restart at **0.1.0** under the new name; see [History](#history) for how it got here and why the architecture changed.
 
 > [!NOTE]
-> 0.3.0 is milestone M3 of the rebuild: the new AIS loop. It searches with Brave (after a separate confirmation for the paid call), reads each page once in full (PDF included, with a browser-header retry and the Wayback Machine copy when a site refuses), sends each page to the model once, keeps only findings whose quote is found in the stored page, computes verdicts in code, looks for counterevidence and an independent source, and stores cases and pages in SQLite. Steps from M4 on are visible but not plugged in yet, and say so. The previous pipeline still works in the **Hỏi đáp (pipeline cũ)** tab and as the **Hỏi nhanh** step. Windows only; the executable is not code-signed.
+> 0.3.x is milestone M3 of the rebuild: the new AIS loop. It searches with Brave (after a separate confirmation for the paid call), reads each page once in full (PDF included, with a browser-header retry and the Wayback Machine copy when a site refuses), sends each page to the model once, keeps only findings whose quote is found in the stored page, computes verdicts in code, looks for counterevidence and an independent source, and stores cases and pages in SQLite. Steps from M4 on are visible but not plugged in yet, and say so. The previous pipeline still works in the **Hỏi đáp (pipeline cũ)** tab and as the **Hỏi nhanh** step. Windows only; the executable is not code-signed.
 
 ## Why it exists
 
@@ -36,13 +36,38 @@ Not found is shown as INSUFFICIENT, never as FALSE.
 - **VI | EN switch** at the top right of the window changes the whole interface at once.
 - **Slots.** 16 places reserved for later milestones. An empty slot reads "Chưa cắm, Mx" (not plugged in yet, arrives in milestone Mx) instead of pretending to work.
 
+## History
+
+AIS is the third form of one idea: a search assistant that only states what it has actually read.
+
+| When | What | What it taught |
+| --- | --- | --- |
+| June to September 2026 | `lead21pc/ai-search`, a Python and Streamlit search assistant. This is where AIS (Authority Integrity Search) started. | Pages were cut to 5,000 characters, and answers built from search snippets or from facts mixed across sources were accepted. |
+| October 2026 | **Central Hub** as a prompt system for ChatGPT, in [ChatGPT-Creative-Workshops](https://github.com/lead21pc/ChatGPT-Creative-Workshops/tree/main/Central%20Hub) (first commit `7ae3e94`, 2026-10-17): custom instructions, a 9-stage Router, a 10-stage AIS protocol, and domain packages. The name came from ChatGPT's feature set of that time (one hub that routes to packages), not from a plan to support many model providers. | Every rule lived in the prompt. Whether a page was read in full, or a quote was real, still depended on the model reporting it honestly. |
+| December 2026 | The Central Hub desktop app (Tauri, React, Rust). It began inside the same workshop repository on 2026-12-01; on 2026-12-06 (`8869ddf`) the Hub runtime was replaced by a standalone information core, and this repository started at v1.0.0 on 2026-12-11. v1.1.0 followed on 2026-12-26. | The app could fetch and read pages itself, but it kept the prompt-era pipeline. |
+| January 2027 | A review of v1.1.0 (2027-01-01), then the rebuild as **Authority Integrity Search**, with versions restarting at 0.1.0. | See below. |
+
+**Why the architecture changed this much.** The review found two kinds of problems that the old pipeline could not fix by tuning.
+
+- **Cost.** Every step resent all the pages read so far, so input grew with the square of the number of steps: twelve reads of 40,000 characters came to about 424,000 input tokens for one question. Changing state sat in front of the history, which defeated the provider's prompt cache. The final answer was not streamed, and the full text of every page was saved with each session, so the session file grew by about half a megabyte per research turn.
+- **Trust.** The four failures in [Why it exists](#why-it-exists) (reads claimed from snippets, facts mixed across sources, invented sources, half-read pages) were rules the model was asked to follow, and the code accepted its word. A prompt cannot enforce them.
+
+So the rebuild moved the rules out of the prompt and into code, and made the search the core rather than one package among many:
+
+- A page is read by the app and stored by its hash. The case records how much of it was read, and the model gets each page only once.
+- A finding counts only if its verbatim quote is found in that stored page, and verdicts are computed from quotes in code.
+- Each action is a named step with a price that you approve, under a $1 cap per turn, instead of one long hidden pipeline.
+- One workbench shows a view per niche (verify, research, shopping, food, identifying a half-remembered film or song) in place of the chat-only interface, because narrowing down from one remembered fragment needs evidence you can see and steer.
+
+From the old concept, AIS keeps the AIS protocol's intent, the request-clarifying funnel (AT, milestone M4), and the domain packages as niches. It drops what does not serve honest search: the worldbuilding packages and the old image-generator architecture. The old pipeline stays available in the **Hỏi đáp (pipeline cũ)** tab for comparison.
+
 ## Roadmap
 
 | Milestone | Brings |
 | --- | --- |
 | M1 (0.1.0) | Workbench, core data types, plug-in contracts, step queue with the $1 cap, sample cases, old pipeline as one step |
 | M2 (0.2.0) | Live cost measurement, read ledger with coverage, quote verification in code, baseline of the old pipeline |
-| M3 (0.3.0) | New AIS loop (each page read once, only verified findings carried forward), Brave search, counterevidence, SQLite store |
+| M3 (0.3.0, 0.3.1) | New AIS loop (each page read once, only verified findings carried forward), Brave search, counterevidence, SQLite store |
 | M4 | AT: clarifying a weak request into a task spec you approve; package rules for Technical, Shopping, and Food |
 | M5 | Clue ledger and narrowing questions for identification; TMDB, Wikidata, Wayback Machine, MusicBrainz |
 | M6 | Search by image, including an image generated from your description |
@@ -68,7 +93,7 @@ If you use AIS commercially, check each service's terms first.
 
 ## Download
 
-Builds are produced by the `windows-exe.yml` workflow as `ais-v<version>-windows-x64` artifacts. Run the executable inside; Windows SmartScreen may warn because it is unsigned. The app needs the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). You can also [build from source](#build-from-source).
+The first pre-release under the new name is [v0.3.1](https://github.com/lead21pc/Authority-Integrity-Search/releases/tag/v0.3.1), with `ais-v0.3.1-windows-x64.zip` attached. Other builds are produced by the `windows-exe.yml` workflow as `ais-v<version>-windows-x64` artifacts. Run the executable inside; Windows SmartScreen may warn because it is unsigned. The app needs the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). You can also [build from source](#build-from-source).
 
 ## First run
 
