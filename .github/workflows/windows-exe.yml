@@ -54,7 +54,7 @@ jobs:
           Copy-Item src-tauri/target/release/central-hub-app.exe, LICENSE out
           $exe = Get-Item out/central-hub-app.exe
           "Version: $($exe.VersionInfo.ProductVersion), size: $($exe.Length), SHA-256: $((Get-FileHash $exe).Hash)"
-          "name=central-hub-v$version-windows-x64" >> $env:GITHUB_OUTPUT
+          "name=ais-v$version-windows-x64" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.files.outputs.name }}

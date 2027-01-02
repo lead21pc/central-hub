@@ -1,43 +1,74 @@
-# Central Hub
+# Authority Integrity Search (AIS)
 
 [![Offline qualification](https://github.com/lead21pc/central-hub/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lead21pc/central-hub/actions/workflows/ci.yml)
-[![Latest release](https://img.shields.io/github/v/release/lead21pc/central-hub)](https://github.com/lead21pc/central-hub/releases/latest)
 [![License: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](LICENSE)
 
-**A Windows desktop app that searches the web, reads the sources, and answers with citations, using the AI model you choose.**
+**A Windows desktop app for honest search: every verdict is tied to a verbatim quote from a page that was actually read, and every paid step waits for your approval.**
 
-Bring an API key, a local Ollama model, or your existing Codex CLI or Claude CLI sign-in. Conversations, traces, and usage records are stored as files on your computer. The app has no account of its own.
+AIS was called Central Hub until version 1.1.0. Versions restart at **0.1.0** under the new name.
 
 > [!NOTE]
-> Windows only. The executable is not code-signed, and there is no installer or automatic updater.
+> 0.1.0 is milestone M1 of the rebuild: the new workbench and the framework behind it, shown with sample cases. Most search steps are visible in the interface but not plugged in yet, and say so. The previous pipeline still works in the **Hỏi đáp (pipeline cũ)** tab and as the **Hỏi nhanh** step. Windows only; the executable is not code-signed.
 
-## What it does
+## Why it exists
 
-- **Researches before answering.** The model can ask for a Brave web search or for a page to be read, then judges whether the evidence is enough before it responds.
-- **Checks citations in code.** A linked citation is accepted only if the app actually read that page during the turn. Plain URLs that were not read are flagged in the trace.
-- **Shows its work.** Each answer has a trace of its tasks, searches, pages read, sources, and warnings.
-- **Works with your provider.** Presets for OpenAI, OpenRouter, Gemini, Kimi, and Ollama, any compatible endpoint, Codex CLI, and Claude CLI.
-- **Can switch at a limit.** If a CLI reaches its quota, the turn can continue on an API profile you selected.
-- **Keeps history usable.** Import and export JSON backups, export a conversation as Markdown, and review local token usage.
-- **Speaks English and Vietnamese.**
+Many tools that call themselves search fail in four ways. AIS is built so that each of them is caught by code, not by trusting the model:
 
-A checked citation shows that the page was read. It does not prove that the page supports the claim or that the answer is correct.
+1. **Claiming to have read a page after seeing only its title, snippet, or a cached copy.** A read record stores the read level (`snippet`, `partial`, `full`) and the share of the page that was read. A snippet can never support a verdict.
+2. **Mixing facts from different sources.** Each quote belongs to one read record of one source. Copies of the same origin count as one source.
+3. **Citing sources that do not exist.** A quote can only be created from a read record, and a verdict of TRUE or FALSE needs at least one quote.
+4. **Reading half a page and calling it read.** A truncated page is `partial` with its percentage, never `full`.
+
+Not found is shown as INSUFFICIENT, never as FALSE.
+
+## The workbench
+
+- **Cases, one niche each:** VERIFY (claims), RESEARCH (sub-questions and coverage), Shopping (offers against HARD and SOFT conditions), Food (places and dishes against conditions, such as an allergy), and identification of films and music you only vaguely remember (candidates × remembered clues).
+- **A table per niche.** Each niche is a module that declares its own columns. The workbench draws whatever the module declares.
+- **Details pane.** Shows the quote, its source, the read level, and the steps that can start from the selected row.
+- **Step queue.** Every action is a named step with an estimated price. A step runs only after you approve it. A turn is capped at **$1**; a step that would go over the cap, or whose price is unknown, is blocked.
+- **Slots.** 16 places reserved for later milestones. An empty slot reads "Chưa cắm, Mx" (not plugged in yet, arrives in milestone Mx) instead of pretending to work.
+
+## Roadmap
+
+| Milestone | Brings |
+| --- | --- |
+| M1 (0.1.0) | Workbench, core data types, plug-in contracts, step queue with the $1 cap, sample cases, old pipeline as one step |
+| M2 | Live cost measurement, read ledger with coverage, quote verification in code |
+| M3 | New AIS loop (each page read once, only verified findings carried forward), Brave search, counterevidence, SQLite store |
+| M4 | AT: clarifying a weak request into a task spec you approve; package rules for Technical, Shopping, and Food |
+| M5 | Clue ledger and narrowing questions for identification; TMDB, Wikidata, Wayback Machine, MusicBrainz |
+| M6 | Search by image, including an image generated from your description |
+| M7 | Search by sound: fingerprint, humming, beat and tempo, lyric transcription |
+
+People-search OSINT (emails, usernames, IP addresses, faces) is out of scope.
+
+## Third-party services and their terms
+
+The code is under MPL-2.0. Each service below has its own terms, which bind whoever uses the key or the data, not the code license. AIS uses your own keys.
+
+| Service | Used for | Terms to know | In 0.1.0 |
+| --- | --- | --- | --- |
+| OpenAI API (or another provider you configure) | Model steps | Paid per token by your account | Yes, through the old pipeline |
+| [Brave Search API](https://api-dashboard.search.brave.com/documentation/pricing) | Web search | Paid per request | Yes, through the old pipeline |
+| [TMDB](https://developer.themoviedb.org/docs/faq) | Film candidates and attributes | Free for non-commercial use with attribution; commercial use needs a license. Required notice: "This product uses the TMDB API but is not endorsed or certified by TMDB." | No (M5) |
+| [MusicBrainz](https://musicbrainz.readthedocs.io/en/latest/musicbrainz_database/index.html) | Songs, recordings, versions | Core data CC0; supplementary data CC BY-NC-SA 3.0 | No (M5) |
+| [AcoustID](https://en.wikipedia.org/wiki/AcoustID) | Audio fingerprint lookup | Free for non-commercial use | No (M7) |
+| Chromaprint (`fpcalc`) | Computing fingerprints on your machine | [LGPL-2.1+](https://metadata.ftp-master.debian.org/changelogs/main/c/chromaprint/experimental_copyright); planned as a separate process, not linked into AIS | No (M7) |
+| Paid recognition services (for example humming search or visual matches) | Optional steps | Priced by the provider; each call needs its own approval in the step queue | No (M6, M7) |
+
+If you use AIS commercially, check each service's terms first.
 
 ## Download
 
-1. Download `central-hub-v<version>-windows-x64.zip` from the [latest release](https://github.com/lead21pc/central-hub/releases/latest) and extract it.
-2. Run `central-hub-app.exe`. Windows SmartScreen may warn because the file is unsigned.
-
-The app needs the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), which most current Windows installations already include. You can also [build from source](#build-from-source).
+Builds are produced by the `windows-exe.yml` workflow as `ais-v<version>-windows-x64` artifacts. Run the executable inside; Windows SmartScreen may warn because it is unsigned. The app needs the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). You can also [build from source](#build-from-source).
 
 ## First run
 
-1. Open **Settings** and add a provider preset, or create your own profile.
-2. Set the model. Enter an API key if the provider needs one.
-3. Select it as the **Main** profile and save.
-4. Optional: add a Brave Search API key to enable web search. Reading pages by URL works without it.
-
-To have the app write a reusable prompt instead of an answer, put `/AT` alone on the first line. `/AT P1` drafts a prompt from the whole conversation, and `/AT P2` revises a prompt you supply.
+1. Open the **Hỏi đáp (pipeline cũ)** tab, then **Settings**, and add a provider profile. Enter an API key if the provider needs one; it is stored in Windows Credential Manager.
+2. Select it as the **Main** profile and save.
+3. Optional: add a Brave Search API key to enable web search.
+4. Go back to **Bàn làm việc** (workbench). Open a sample case, or create your own with **Hồ sơ mới**.
 
 ## Provider setup
 
@@ -63,11 +94,11 @@ These guards reduce risk without guaranteeing absolute safety. Fetching a URL do
 ## How it works
 
 ```text
-UI → application-owned information core → provider / SEARCH / READ adapters
-   → Tauri native boundary → network / credentials / filesystem / CLI
+Workbench (React) → step queue with cost cap → registry of niche modules, transforms,
+source adapters, verifiers → Tauri native boundary → network / credentials / filesystem
 ```
 
-The model proposes the next step. Application code validates the proposal, runs the search or read, and enforces references, budgets, and cancellation. Web content is treated as untrusted input. The interface is React and TypeScript; the native side is Rust with Tauri 2.
+Transforms only add to a case; they never rewrite what is there. Every claim a transform adds passes through the same evidence rules. The interface is React and TypeScript; the native side is Rust with Tauri 2.
 
 ## Data, credentials, and trust boundaries
 
@@ -78,18 +109,20 @@ The model proposes the next step. Application code validates the proposal, runs 
 | READ URL hosts and accepted redirects | HTTP requests including URL paths/queries and connection information. |
 | Local CLI and its services | Input passed through the CLI process; authentication and service processing belong to that CLI. |
 | Local app-data | Settings, sessions and traces, `usage.json`, and backup/recovery/quarantine files when needed. If stored entries are unusable, the original history is kept as `sessions.skipped.<id>.json`. |
+| WebView local storage | Cases you create in the workbench (key `ais.cases.v1`). Sample cases are never written. SQLite replaces this in milestone M3. |
 | Windows Credential Manager | Application-managed provider/Brave API keys associated with `secretRef`; Rust retrieves them for requests. |
 
-The default app-data directory is `%APPDATA%\com.centralhub.app\`. `CENTRAL_HUB_APPDATA_DIR` overrides it for the application process. Starting the application again focuses the open window, because two processes would overwrite each other's history; a process with an overridden directory is exempt. Conversations, traces, and usage are local files, not an encrypted secret store. Deleting a conversation does not delete the usage ledger. The frontend/WebView and native IPC are trusted application components. Do not run a modified frontend or treat IPC as a sandbox for untrusted code. The native boundary has network, credential, filesystem, and local CLI execution privileges.
+The default app-data directory is `%APPDATA%\com.centralhub.app\`. The identifier and the Credential Manager service keep the old `com.centralhub.app` name on purpose, so settings, history, and saved keys carry over after the rename. `CENTRAL_HUB_APPDATA_DIR` overrides it for the application process. Starting the application again focuses the open window, because two processes would overwrite each other's history; a process with an overridden directory is exempt. Conversations, traces, and usage are local files, not an encrypted secret store. Deleting a conversation does not delete the usage ledger. The frontend/WebView and native IPC are trusted application components. Do not run a modified frontend or treat IPC as a sandbox for untrusted code. The native boundary has network, credential, filesystem, and local CLI execution privileges.
 
 Application-managed keys are separated from settings. **Secrets you paste into chat may still be stored or sent to a provider.** Sessions, traces, and JSON exports can contain sensitive text, model output, and source content. Live reports/logs can include requests, outputs, traces, and profile information. Review and redact data before sharing; do not commit credentials, app-data, real exports, or live reports. See [SECURITY.md](SECURITY.md) for vulnerability reporting.
 
 ## Limitations
 
+- 0.1.0 shows sample data. Sample rows marked with brackets, such as `[Sản phẩm A]`, are placeholders that show structure only.
+- The workbench interface is in Vietnamese only for now. The chat tab keeps English and Vietnamese.
+- Usage from workbench steps is not yet written to the usage panel; real cost per step arrives in M2.
 - Compatibility with every provider, every model, and every Windows 10/11 version has not been verified.
-- Usage is a local observation, not a provider bill or quota; missing data is marked.
 - Budgets and timers cannot guarantee that a service stops billing after submission.
-- English is the canonical language for documentation and the default interface. User content, source text, stored history, and provider diagnostics keep their original language.
 
 ## Build from source
 
@@ -127,7 +160,7 @@ To build a local release executable:
 pnpm desktop:release
 ```
 
-This runs `tauri build --no-bundle`. The default output is `src-tauri/target/release/central-hub-app.exe`, unless the Cargo target directory is overridden. With `bundle.active = false`, the build does not create an installer, signing, or an updater.
+This runs `tauri build --no-bundle`. The default output is `src-tauri/target/release/central-hub-app.exe` (the executable keeps its old file name for now), unless the Cargo target directory is overridden. With `bundle.active = false`, the build does not create an installer, signing, or an updater.
 
 By default, `pnpm test` uses fixtures, mocks, and loopback servers without contacting real providers, provided the opt-in variables in the [testing guide](docs/testing.md) are unset. Do not use `--ignored` for offline verification. Installing dependencies may require Internet access; offline testing here means testing without real provider services.
 
@@ -141,4 +174,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution and regression expectati
 
 Copyright (c) 2026 lead21pc. Distributed under the [Mozilla Public License 2.0](LICENSE). This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-Version 1.0.0 was released under the [MIT License](https://github.com/lead21pc/central-hub/blob/v1.0.0/LICENSE), and that grant still applies to that release. The icon is an original project asset; see its [provenance record](src-tauri/icons/PROVENANCE.md).
+Central Hub 1.0.0 was released under the [MIT License](https://github.com/lead21pc/central-hub/blob/v1.0.0/LICENSE), and that grant still applies to that release. The icon is an original project asset; see its [provenance record](src-tauri/icons/PROVENANCE.md).
