@@ -55,10 +55,10 @@ function offerView(c: Case, title: string, firstLabel: string, empty: string, fo
     const failedHard = conds.some((k) => k.strength === "HARD" && o.conditions[k.id]?.state === "not_met");
     const cells: ResultRow["cells"] = {
       price: o.price ? { kind: "text", text: `${o.price.amount.toLocaleString("vi-VN")} ${o.price.currency}` } : { kind: "text", text: "Chưa có trích dẫn", quiet: true },
-      note: { kind: "text", text: conds.map((k) => o.conditions[k.id]?.note).filter(Boolean).join(" "), quiet: true },
+      note: { kind: "text", text: [o.excluded?.reason, ...conds.map((k) => o.conditions[k.id]?.note)].filter(Boolean).join(" "), quiet: !o.excluded },
     };
     conds.forEach((k) => { cells[`cond:${k.id}`] = { kind: "condition", state: o.conditions[k.id]?.state ?? "unknown" }; });
-    return { id: o.id, ref: { kind: "offer", id: o.id }, title: o.title, subtitle: o.seller, muted: failedHard, cells };
+    return { id: o.id, ref: { kind: "offer", id: o.id }, title: o.title, subtitle: o.seller, muted: failedHard || !!o.excluded, cells };
   });
   return { title, columns, rows, emptyText: empty, footnote };
 }

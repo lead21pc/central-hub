@@ -15,10 +15,23 @@ export const DEPTH_STEP_BUDGET: Record<Depth, number> = { NORMAL: 6, THOROUGH: 1
 
 export type NicheId = "verify" | "research" | "shopping" | "food" | "movie" | "music";
 
+/**
+ * How code checks a condition against an offer. "max_price" compares the quoted price; "excludes"
+ * fails an offer whose page names any of the terms; "quote" needs a quote the model found and code
+ * verified. A condition without a check is judged only from quotes.
+ */
+export type ConditionCheck =
+  | { kind: "max_price"; amount: number; currency: string }
+  | { kind: "excludes"; terms: string[] }
+  | { kind: "quote" };
+
 export interface Condition {
   id: string;
   text: string;
   strength: "HARD" | "SOFT";
+  /** The package rule this condition comes from, such as "allergen" in the Food rules. */
+  kind?: string;
+  check?: ConditionCheck;
 }
 
 export interface TaskSpec {
@@ -33,6 +46,25 @@ export interface TaskSpec {
   /** Who produced the spec. "fixture" marks sample data. */
   origin: "user" | "at" | "fixture";
   approved: boolean;
+  /** Fields the package rules need that the request did not give, each with the question to ask. */
+  missing?: MissingField[];
+}
+
+export interface MissingField {
+  id: string;
+  label: string;
+  question: string;
+}
+
+/** A TaskSpec that AT proposed and that waits for your approval. Nothing in it applies until you approve. */
+export interface TaskSpecDraft {
+  stepId: string;
+  spec: TaskSpec;
+  /** Statements to check (VERIFY) or sub-questions (RESEARCH) that approving adds as claims. */
+  claims: string[];
+  /** Set when AT reads the request as another niche than the case has. */
+  nicheNote?: string;
+  createdAt: string;
 }
 
 export type ClueCertainty = "firm" | "fuzzy";
@@ -86,7 +118,7 @@ export interface SourceFinding {
   stepId: string;
   query: string;
   /** search: the first search; counter: a search for evidence against a claim; independent: for another origin. */
-  purpose: "search" | "counter" | "independent";
+  purpose: "search" | "counter" | "independent" | "channel";
   forClaimId?: string;
 }
 
@@ -168,6 +200,10 @@ export interface Offer {
   price?: { amount: number; currency: string; quoteId: string };
   priceReadAt?: string;
   conditions: Record<string, { state: ConditionState; quoteId?: string; note?: string }>;
+  /** The read this offer was taken from. Code checks its conditions against that page. */
+  readRecordId?: string;
+  /** Set when a HARD condition is not met. The offer stays in the case, greyed out, with the reason. */
+  excluded?: { conditionId: string; reason: string };
 }
 
 export type MatchState = "match" | "contradiction" | "unknown" | "context" | "unverified";
@@ -250,6 +286,8 @@ export interface Case {
   steps: Step[];
   /** Pages sent to the model. Absent in cases saved before M3. */
   modelReads?: ModelRead[];
+  /** AT's proposal waiting for approval. */
+  specDraft?: TaskSpecDraft;
   /** Free-form answer text from the legacy pipeline, kept apart from verified evidence. */
   notes: Array<{ id: string; label: string; text: string; createdAt: string }>;
 }

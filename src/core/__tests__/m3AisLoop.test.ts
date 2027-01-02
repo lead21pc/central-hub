@@ -245,8 +245,10 @@ describe("M3 loop: search, read once, quoted findings only", () => {
 
   it("proposes the default chain within the depth: search, read, extract, counterevidence, independent source", async () => {
     let c = addEntry(verifyCase("Kiểm"), "Ace Lightning aired on CBBC", NOW);
+    expect(nextLoopStep(c)?.transformId).toBe("clarify-request");
+    c = { ...c, steps: [{ id: "s0", transformId: "clarify-request", label: "", inputIds: [`case:${c.id}`], estimate: { usd: 0, basis: "" }, status: "skipped", log: [], createdAt: NOW, turn: 1 }] };
     expect(nextLoopStep(c)?.transformId).toBe("brave-search");
-    c = { ...c, steps: [{ id: "s1", transformId: "brave-search", label: "", inputIds: [`case:${c.id}`], estimate: { usd: 0, basis: "" }, status: "done", log: [], createdAt: NOW, turn: 1 }],
+    c = { ...c, steps: [...c.steps, { id: "s1", transformId: "brave-search", label: "", inputIds: [`case:${c.id}`], estimate: { usd: 0, basis: "" }, status: "done", log: [], createdAt: NOW, turn: 1 }],
       sources: Array.from({ length: 8 }, (_, i) => ({ id: `s${i}`, url: `https://x${i}.example/`, title: "", publisher: "", originGroup: `x${i}.example`, authority: "unknown" as const })) };
     expect(nextLoopStep(c)?.transformId).toBe("read-page");
     expect(readBudgetLeft(c)).toBe(6);

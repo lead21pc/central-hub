@@ -14,6 +14,10 @@ The **Đo baseline** tab runs ten fixed cases (`src/measure/baselineCases.ts`) t
 
 `src/core/__tests__/m3AisLoop.test.ts` checks the loop with a fake model, fake search, and fake pages, so it needs no key: snippets never support a verdict, a quote from another page or an invented quote is dropped, a page is sent to the model only once (also under another URL), a long page stopped by the cap records how many parts were sent, copies on two sites count as one source, quotes on both sides give CONFLICTED, the page reader's 403 retry, Wayback fallback and PDF path, prompt-cache pricing and request shape, and the one-time SQLite migration. Rust tests cover PDF text extraction and the SQLite store (`ais_store`). Nothing here calls Brave, OpenAI, or archive.org.
 
+## AT and package rules (offline, 0.4.0)
+
+`src/core/__tests__/m4AtRules.test.ts` uses the same fake model, search and pages: the three rule files validate, a vague request gives a TaskSpec draft with its missing fields marked and the loop waits until you approve or dismiss it, an allergy is forced to HARD with its words whatever the model said, approving moves the niche only while the case has no evidence, a venue whose page names a shrimp dish is excluded for a HARD shrimp allergy with a checked quote and the reason, a page that does not name the allergen leaves it unknown, an offer over a HARD price limit is excluded while a price whose quote is not in the page is dropped, sales channels are covered with `site:` queries, and the fallback from AT's smaller model happens only when the endpoint does not serve it. Nothing here calls Brave or OpenAI.
+
 ## Real API: initial resolution
 
 Source: `src/hub/__tests__/specialistApiLive.test.ts` and Rust helper `http_net::tests::live_initial_resolution_api_request`.

@@ -12,6 +12,8 @@ import { estimateModelStep, modelCostUsd, SERVICE_PRICES, usageCostUsd } from ".
 import type { CaseAdditions, EstimateEnv, LoopModelCall, SearchHit, Transform, TransformContext } from "../core/registry";
 import type { Case, Claim, CostEstimate, EntityRef, ModelRead, Quote, Source, SourceFinding } from "../core/types";
 import { DEPTH_STEP_BUDGET } from "../core/types";
+import type { Offer } from "../core/types";
+import { isOfferCase, OFFER_RULES, OFFER_SCHEMA, offersFromPart, parseOffers, uncoveredChannels } from "./offers";
 
 /** The model the loop runs on unless another is chosen: the cheapest one measured to follow the rules. */
 export const LOOP_MODEL_DEFAULT = "gpt-6.1-terra";
@@ -25,23 +27,23 @@ const OVERHEAD_TOKENS_PER_CHUNK = 900;
 /** Characters per token, set low so estimates run high for Vietnamese and other non-English text. */
 const CHARS_PER_TOKEN = 3;
 
-const modelOf = (env?: EstimateEnv) => env?.model ?? LOOP_MODEL_DEFAULT;
-const stamp = (now: string) => Date.parse(now).toString(36);
-const nowOf = (ctx: TransformContext) => ctx.services.now?.() ?? new Date().toISOString();
+export const modelOf = (env?: EstimateEnv) => env?.model ?? LOOP_MODEL_DEFAULT;
+export const stamp = (now: string) => Date.parse(now).toString(36);
+export const nowOf = (ctx: TransformContext) => ctx.services.now?.() ?? new Date().toISOString();
 
-function braveCost(queries: number): CostEstimate {
+export function braveCost(queries: number): CostEstimate {
   return { usd: SERVICE_PRICES.brave.usdPerCall * queries, basis: `${queries} Brave queries at $5 per 1,000`, thirdParty: "Brave Search API" };
 }
-function plus(a: CostEstimate, b: CostEstimate): CostEstimate {
+export function plus(a: CostEstimate, b: CostEstimate): CostEstimate {
   return { usd: a.usd + b.usd, basis: `${a.basis}; ${b.basis}`, ...(a.thirdParty || b.thirdParty ? { thirdParty: a.thirdParty ?? b.thirdParty } : {}) };
 }
 
 /* ---------- Model calls ---------- */
 
-interface CallResult<T> { value: T; usd: number; model: string; log: string }
+export interface CallResult<T> { value: T; usd: number; model: string; log: string }
 
 /** One model call, parsed as JSON. Its cost is measured from the usage the provider reports. */
-async function callModel<T>(ctx: TransformContext, call: Omit<LoopModelCall, "signal">, parse: (x: unknown) => T, estimateUsd: number): Promise<CallResult<T>> {
+export async function callModel<T>(ctx: TransformContext, call: Omit<LoopModelCall, "signal">, parse: (x: unknown) => T, estimateUsd: number): Promise<CallResult<T>> {
   if (!ctx.services.model) throw new Error("No model for the AIS loop: pick an API profile and model above the case list.");
   const r = await ctx.services.model({ ...call, signal: ctx.signal });
   const usd = r.usage ? usageCostUsd(r.model, r.usage) : null;
@@ -120,7 +122,7 @@ export function targetClaims(c: Case): Claim[] {
   return (c.claims ?? []).filter((x) => x.origin !== "finding").slice(0, MAX_TARGET_CLAIMS);
 }
 
-const appReads = (c: Case) => (c.reads ?? []).filter((r) => r.how === "app");
+export const appReads = (c: Case) => (c.reads ?? []).filter((r) => r.how === "app");
 const sentHashes = (c: Case) => new Set((c.modelReads ?? []).map((m) => m.pageHash));
 
 /** Pages this case may still read: the depth budget less the pages already read. */
@@ -149,7 +151,7 @@ function canonicalUrl(url: string): string {
   } catch { return url; }
 }
 
-function addHits(c: Case, hits: Array<SearchHit & { query: string }>, finding: Omit<SourceFinding, "query">, now: string, skipSites?: Set<string>): Source[] {
+export function addHits(c: Case, hits: Array<SearchHit & { query: string }>, finding: Omit<SourceFinding, "query">, now: string, skipSites?: Set<string>): Source[] {
   const known = new Set((c.sources ?? []).map((s) => canonicalUrl(s.url)));
   const out: Source[] = [];
   let n = (c.sources ?? []).length;
@@ -170,7 +172,7 @@ function addHits(c: Case, hits: Array<SearchHit & { query: string }>, finding: O
   return out;
 }
 
-async function runQueries(ctx: TransformContext, queries: string[], count = RESULTS_PER_QUERY) {
+export async function runQueries(ctx: TransformContext, queries: string[], count = RESULTS_PER_QUERY) {
   if (!ctx.services.search) throw new Error("Brave Search is not available here: open the desktop app with a Brave key saved.");
   const hits: Array<SearchHit & { query: string }> = [];
   const log: string[] = [];
@@ -340,10 +342,19 @@ export const extractFindings: Transform = {
 
     const targets = targetClaims(c);
     const targetIds = new Set(targets.map((x) => x.id));
-    const header = [
-      `Objective: ${c.taskSpec.objective || "(none given)"}`,
-      targets.length ? `Claims:\n${targets.map((x) => `- ${x.id}: ${x.text}`).join("\n")}` : "Claims: none listed",
-    ].join("\n");
+    const offerMode = isOfferCase(c);
+    const header = offerMode
+      ? [
+        `Objective: ${c.taskSpec.objective || "(none given)"}`,
+        c.taskSpec.conditions.length ? `Conditions:\n${c.taskSpec.conditions.map((k) => `- ${k.id} (${k.strength}): ${k.text}`).join("\n")}` : "Conditions: none listed",
+      ].join("\n")
+      : [
+        `Objective: ${c.taskSpec.objective || "(none given)"}`,
+        targets.length ? `Claims:\n${targets.map((x) => `- ${x.id}: ${x.text}`).join("\n")}` : "Claims: none listed",
+      ].join("\n");
+    const offers: Offer[] = [];
+    const counters = { quotes: c.quotes.length, offers: c.offers.length };
+    const knownOffers = new Set(c.offers.map((o) => `${o.title}|${o.seller}`.toLowerCase()));
     const model = modelOf({ model: ctx.services.modelName });
     const sources = new Map(c.sources.map((s) => [s.id, s]));
     let spent = 0;
@@ -367,6 +378,28 @@ export const extractFindings: Transform = {
         const estimate = modelCostUsd(model, Math.ceil(body.length / CHARS_PER_TOKEN) + OVERHEAD_TOKENS_PER_CHUNK, OUTPUT_PER_CHUNK) ?? 0;
         if (ctx.capLeftUsd !== undefined && spent + estimate > ctx.capLeftUsd) { stopped = true; break; }
         const forClaim = source.foundBy?.forClaimId && targetIds.has(source.foundBy.forClaimId) ? `\nThis page was found while checking ${source.foundBy.forClaimId}.` : "";
+        if (offerMode) {
+          let r: CallResult<ReturnType<typeof parseOffers>>;
+          try {
+            r = await callModel(ctx, {
+              instructions: OFFER_RULES,
+              input: `${header}\nPage: ${source.url} (part ${i + 1} of ${parts.length})\n<<<PAGE\n${body}\nPAGE>>>`,
+              schema: OFFER_SCHEMA, effort: "none",
+            }, parseOffers, estimate);
+          } catch (error) {
+            const measured = (error as { actualUsd?: number }).actualUsd;
+            throw Object.assign(error instanceof Error ? error : new Error(String(error)), { actualUsd: spent + (measured ?? estimate) });
+          }
+          spent += r.usd;
+          sent++;
+          charsSent += body.length;
+          counters.quotes = c.quotes.length + quotes.length;
+          const got = offersFromPart(c, r.value, text, read.id, source.url, now, counters, knownOffers);
+          offers.push(...got.offers);
+          quotes.push(...got.quotes);
+          log.push(...got.log, `${source.url} part ${i + 1}/${parts.length}: ${got.offers.length} offers kept. ${r.log}`);
+          continue;
+        }
         let r: CallResult<RawFinding[]>;
         try {
           r = await callModel(ctx, {
@@ -417,8 +450,8 @@ export const extractFindings: Transform = {
       if (!a) continue;
       claimUpdates.push({ claimId: t.id, verdict: a.verdict, quoteIds: a.quoteIds, ...(readIds.length ? { readIds } : {}) });
     }
-    log.push(`${claims.length} findings with checked quotes carried forward.`);
-    return { add: { quotes, claims, modelReads, claimUpdates }, actualUsd: spent, actualBasis: "Token usage reported by the provider", log };
+    log.push(offerMode ? `${offers.length} offers with checked quotes carried forward.` : `${claims.length} findings with checked quotes carried forward.`);
+    return { add: { quotes, claims, modelReads, claimUpdates, offers }, actualUsd: spent, actualBasis: "Token usage reported by the provider", log };
   },
 };
 
@@ -474,6 +507,12 @@ export function nextLoopStep(c: Case): NextStep | null {
       && (claimId ? s.inputIds.includes(`claim:${claimId}`) : true));
 
   if (!c.taskSpec.objective.trim() && !targetClaims(c).length && !c.clues.length) return null;
+  const ran = (id: string) => c.steps.some((s) => s.transformId === id && (s.status === "done" || s.status === "skipped"));
+  // AT's draft waits for you: nothing runs on a spec you have not approved or dismissed.
+  if (c.specDraft) return null;
+  if (!c.taskSpec.approved && c.taskSpec.origin !== "fixture" && !ran("clarify-request") && free("clarify-request", [caseRef])) {
+    return { transformId: "clarify-request", inputs: [caseRef], why: "No approved TaskSpec yet: AT drafts one for you to approve." };
+  }
   if (!searchedFor("search") && !c.sources.length && free("brave-search", [caseRef])) {
     return { transformId: "brave-search", inputs: [caseRef], why: "No sources yet: search first." };
   }
@@ -483,6 +522,16 @@ export function nextLoopStep(c: Case): NextStep | null {
   }
   if (unsentReads(c).length && free("extract-findings", [caseRef])) {
     return { transformId: "extract-findings", inputs: [caseRef], why: `${unsentReads(c).length} pages read but not yet sent to the model.` };
+  }
+  if (isOfferCase(c)) {
+    const unchecked = c.offers.filter((o) => c.taskSpec.conditions.some((k) => !o.conditions[k.id]));
+    if (unchecked.length && free("check-hard-conditions", [caseRef])) {
+      return { transformId: "check-hard-conditions", inputs: [caseRef], why: `${unchecked.length} offers not yet checked against the conditions.` };
+    }
+    if (readBudgetLeft(c) > 0 && uncoveredChannels(c).length && !ran("cover-channels") && free("cover-channels", [caseRef])) {
+      return { transformId: "cover-channels", inputs: [caseRef], why: `${uncoveredChannels(c).length} channels in the package rules have no source yet.` };
+    }
+    return null;
   }
   if (readBudgetLeft(c) === 0) return null;
   const claims = targetClaims(c).length ? targetClaims(c) : c.claims.filter((x) => x.origin === "finding").slice(0, 2);

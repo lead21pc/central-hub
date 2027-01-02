@@ -59,19 +59,33 @@ export function createLoopModelViaTauri(choice: () => LoopModelChoice | null) {
     if (!profile) throw new Error("The profile chosen for the AIS loop no longer exists: pick another one.");
     if (profile.kind !== "openai-compatible") throw new Error("The AIS loop runs only on an API profile, so its cost can be capped.");
     if (!priceFor(picked.model)) throw new Error(`No price on file for ${picked.model}: the cap cannot be applied.`);
-    const adapter = createModelAdapter({ ...profile, model: picked.model }, transports);
     const turnId = `ais-loop:${crypto.randomUUID()}`;
-    const res = await adapter.complete({
+    const ask = (model: string) => createModelAdapter({ ...profile, model }, transports).complete({
       turnId, instructions: call.instructions, cacheablePrefixChars: call.instructions.length,
       messages: [{ role: "user", content: call.input }], jsonMode: true, jsonSchema: call.schema,
       reasoningEffort: call.effort, signal: call.signal,
     });
+    const wanted = call.model && priceFor(call.model) ? call.model : picked.model;
+    let res;
+    let used = wanted;
+    try { res = await ask(wanted); } catch (error) {
+      // A profile whose key or endpoint does not offer the smaller model falls back to the loop's own model.
+      if (wanted === picked.model || call.signal?.aborted || !isModelUnavailable(error)) throw error;
+      used = picked.model;
+      res = await ask(used);
+    }
     void appendUsageRecords([{
       id: usageRecordId(turnId, "ais", profile.id), turnId, timestamp: new Date().toISOString(), profileId: profile.id,
       executorKind: profile.kind, phase: "ais", ...(res.usage ? { usage: res.usage } : {}), completeness: res.usage ? "complete" : "unknown",
     }], "workbench");
-    return { text: res.text, model: res.model || picked.model, ...(res.usage ? { usage: res.usage } : {}) };
+    return { text: res.text, model: res.model || used, ...(res.usage ? { usage: res.usage } : {}) };
   };
+}
+
+/** An error that says the endpoint does not serve the requested model. */
+export function isModelUnavailable(error: unknown): boolean {
+  const m = error instanceof Error ? error.message : String(error);
+  return /\b(404|400)\b/.test(m) && /model/i.test(m) || /model[^.]*(not found|does not exist|not available|unsupported)/i.test(m);
 }
 
 /** Brave web search with the key saved in Windows Credential Manager. */

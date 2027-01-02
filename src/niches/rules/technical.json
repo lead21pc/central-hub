@@ -1,0 +1,19 @@
+{
+  "id": "technical",
+  "label": "Technical",
+  "niches": ["verify", "research"],
+  "required": [
+    { "id": "subject", "label": "Đối tượng", "question": "Bạn cần kiểm sản phẩm, API hay phiên bản cụ thể nào?" },
+    { "id": "asof", "label": "Thời điểm", "question": "Bạn cần thông tin tại thời điểm nào? Giá và thông số có thể đã đổi." }
+  ],
+  "conditionKinds": [
+    { "id": "primary", "label": "Có nguồn chính chủ", "strength": "SOFT", "check": "quote" },
+    { "id": "other", "label": "Điều kiện khác", "strength": "SOFT", "check": "quote" }
+  ],
+  "terms": {},
+  "priority": ["primary", "other"],
+  "channels": [
+    { "id": "vendor", "label": "Tài liệu, bảng giá, changelog chính chủ" },
+    { "id": "independent", "label": "Nguồn độc lập khác gốc" }
+  ]
+}

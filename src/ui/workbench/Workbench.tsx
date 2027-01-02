@@ -14,6 +14,8 @@ import { CostMeter, StepQueue } from "./StepQueue";
 import { useT } from "./text";
 import { nextLoopStep } from "../../transforms/aisLoop";
 import { PageSearch } from "./PageSearch";
+import { SpecDraftCard } from "./SpecDraftCard";
+import { approveSpecDraft, dismissSpecDraft } from "../../transforms/atClarify";
 
 const DEPTHS: Depth[] = ["NORMAL", "THOROUGH", "EXTENSIVE"];
 const MODE_LABEL = { VERIFY: "VERIFY · kiểm khẳng định", RESEARCH: "RESEARCH · nghiên cứu", EXPLORE: "EXPLORE · khám phá", IDENTIFY: "IDENTIFY · nhận dạng" } as const;
@@ -73,6 +75,8 @@ export function addEntry(c: Case, text: string, now: string): Case {
     return { ...c, clues: [...c.clues, { id: `C${c.clues.length + 1}_${n}`, text: t, role: "content", certainty: "fuzzy", modality: "text" }], updatedAt: now };
   }
   if (c.niche === "shopping" || c.niche === "food") {
+    // The first line is what you are looking for; each later line is a condition, SOFT until AT or you make it HARD.
+    if (!c.taskSpec.objective) return { ...c, title: t.slice(0, 80), taskSpec: { ...c.taskSpec, objective: t }, updatedAt: now };
     return { ...c, taskSpec: { ...c.taskSpec, conditions: [...c.taskSpec.conditions, { id: `k_${n}`, text: t, strength: "SOFT" }] }, updatedAt: now };
   }
   const claim = { id: `cl_${n}`, text: t, verdict: "UNCHECKED" as const, quoteIds: [] };
@@ -117,6 +121,12 @@ function TaskSpecStrip({ c }: { c: Case }) {
       {s.conditions.length ? (
         <div className="ais-row-gap">
           {s.conditions.map((k) => <span key={k.id} className={`ais-chip ${k.strength === "HARD" ? "ais-chip-warn" : "ais-chip-muted"}`}>{k.strength} · {k.text}</span>)}
+        </div>
+      ) : null}
+      {s.missing?.length ? (
+        <div className="ais-row-gap">
+          <span className="ais-quiet">{t("Còn thiếu")}:</span>
+          {s.missing.map((f) => <span key={f.id} className="ais-chip ais-chip-muted" title={t(f.question)}>{t(f.label)}</span>)}
         </div>
       ) : null}
     </section>
@@ -175,11 +185,11 @@ function Notes({ c }: { c: Case }) {
   );
 }
 
-function Composer({ c, onAdd }: { c: Case; onAdd: (text: string) => void }) {
+function Composer({ c, onAdd, onClarify }: { c: Case; onAdd: (text: string) => void; onClarify: () => void }) {
   const t = useT();
   const [text, setText] = useState("");
   const hint0 = c.niche === "movie" || c.niche === "music" ? "Thêm một mảnh nhớ, đúng lời bạn nhớ…"
-    : c.niche === "shopping" || c.niche === "food" ? "Thêm một điều kiện (mặc định SOFT)…"
+    : (c.niche === "shopping" || c.niche === "food") && c.taskSpec.objective ? "Thêm một điều kiện (mặc định SOFT)…"
     : c.taskSpec.objective ? "Thêm một khẳng định hoặc câu hỏi con…" : "Bạn cần kiểm hay tìm gì?";
   const hint = t(hint0);
   const submit = () => { if (text.trim()) { onAdd(text); setText(""); } };
@@ -196,7 +206,8 @@ function Composer({ c, onAdd }: { c: Case; onAdd: (text: string) => void }) {
       <span className="ais-attach" title={t("Thả ảnh: chưa có")}><button type="button" disabled>{t("Ảnh")}</button><NotPluggedBadge milestone={slotMilestone("image")} /></span>
       <span className="ais-attach" title={t("Thu âm: chưa có")}><button type="button" disabled>{t("Âm thanh")}</button><NotPluggedBadge milestone={slotMilestone("audio")} /></span>
       <span className="ais-attach" title={t("Gõ nhịp: chưa có")}><button type="button" disabled>{t("Gõ nhịp")}</button><NotPluggedBadge milestone={slotMilestone("hum-beat")} /></span>
-      <span className="ais-attach" title={t("AT: chưa có")}><button type="button" disabled>{t("Làm rõ yêu cầu")}</button><NotPluggedBadge milestone={slotMilestone("at")} /></span>
+      <button type="button" className="ais-btn-ghost" disabled={c.sample || !c.taskSpec.objective.trim() || !!c.specDraft}
+        title={t("AT lập TaskSpec từ yêu cầu của bạn để bạn duyệt")} onClick={onClarify}>{t("Làm rõ yêu cầu")}</button>
     </footer>
   );
 }
@@ -301,6 +312,7 @@ export function Workbench({ registry, services, initialCases, store, capUsd = DE
         </nav>
         <main className="ais-center">
           <TaskSpecStrip c={c} />
+          <SpecDraftCard c={c} onApprove={() => update(c.id, (x) => approveSpecDraft(x, now()))} onDismiss={() => update(c.id, (x) => dismissSpecDraft(x, now()))} />
           <ResultGrid view={view} selectedId={entity.id} onSelect={selectRow} />
           {entity.kind === "candidate" && c.candidates.find((k) => k.id === entity.id)?.status === "open" ? (
             <div className="ais-row-gap">
@@ -317,7 +329,7 @@ export function Workbench({ registry, services, initialCases, store, capUsd = DE
         </main>
         <DetailsPane c={c} entity={entity} registry={registry} onQueue={queue} onAddQuote={(sourceId, text) => update(c.id, (x) => addQuote(x, sourceId, text, now()))} />
       </div>
-      <Composer c={c} onAdd={(text) => update(c.id, (x) => addEntry(x, text, now()))} />
+      <Composer c={c} onAdd={(text) => update(c.id, (x) => addEntry(x, text, now()))} onClarify={() => queue("clarify-request", [{ kind: "case", id: c.id }])} />
     </div>
   );
 }

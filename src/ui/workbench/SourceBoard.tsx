@@ -4,7 +4,7 @@ import { ReadBadge } from "../evidence/chips";
 import { QuoteView } from "../evidence/QuoteView";
 import { useT } from "./text";
 
-const PURPOSE_LABEL = { search: "tìm", counter: "phản chứng", independent: "nguồn độc lập" } as const;
+const PURPOSE_LABEL = { search: "tìm", counter: "phản chứng", independent: "nguồn độc lập", channel: "kênh bán" } as const;
 
 export const latestRead = (c: Case, sourceId: string): ReadRecord | undefined => [...c.reads].reverse().find((r) => r.sourceId === sourceId);
 const quotableRead = (c: Case, sourceId: string) =>

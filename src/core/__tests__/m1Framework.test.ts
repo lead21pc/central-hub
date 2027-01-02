@@ -54,8 +54,8 @@ describe("cost cap", () => {
 
   it("marks transforms that are not plugged in and never runs them", async () => {
     const { reg, c: c0 } = caseWith();
-    const c = proposeStep(reg, c0, "clarify-request", [{ kind: "case", id: c0.id }], NOW);
-    expect(c.steps[0]).toMatchObject({ status: "not_plugged", pluggedIn: "M4" });
+    const c = proposeStep(reg, c0, "reverse-image", [{ kind: "case", id: c0.id }], NOW);
+    expect(c.steps[0]).toMatchObject({ status: "not_plugged", pluggedIn: "M6" });
     expect(approveStep(c, c.steps[0].id)).toBe(c);
     expect(await runStep(reg, c, c.steps[0].id, {})).toBe(c);
     expect(skipStep(c, c.steps[0].id).steps[0].status).toBe("not_plugged");
@@ -164,7 +164,7 @@ describe("slots", () => {
     const reg = createDefaultRegistry();
     expect(SLOTS).toHaveLength(16);
     const plugged = SLOTS.filter((s) => s.probe(reg) === "plugged").map((s) => s.id);
-    expect(plugged).toEqual(["legacy-ask", "real-cost", "verify-quote", "ais-loop", "counter"]);
+    expect(plugged).toEqual(["legacy-ask", "real-cost", "verify-quote", "ais-loop", "counter", "at", "package-rules"]);
   });
 });
 

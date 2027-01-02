@@ -1,0 +1,33 @@
+{
+  "id": "food",
+  "label": "Food",
+  "niches": ["food"],
+  "required": [
+    { "id": "area", "label": "Khu vực", "question": "Bạn muốn ăn ở khu vực nào, hoặc gần địa chỉ nào?" },
+    { "id": "allergen", "label": "Dị ứng, kiêng", "question": "Có ai dị ứng hoặc kiêng món gì không? Nếu không, hãy ghi là không." },
+    { "id": "time", "label": "Thời gian", "question": "Bạn định ăn vào lúc nào?" }
+  ],
+  "conditionKinds": [
+    { "id": "allergen", "label": "Dị ứng, kiêng", "strength": "HARD", "check": "excludes" },
+    { "id": "budget", "label": "Ngân sách mỗi người", "strength": "HARD", "check": "max_price" },
+    { "id": "open", "label": "Mở cửa lúc định ăn", "strength": "SOFT", "check": "quote" },
+    { "id": "distance", "label": "Khoảng cách", "strength": "SOFT", "check": "quote" },
+    { "id": "other", "label": "Điều kiện khác", "strength": "SOFT", "check": "quote" }
+  ],
+  "terms": {
+    "tôm": ["tôm", "tép", "shrimp", "prawn"],
+    "cua": ["cua", "ghẹ", "crab"],
+    "hải sản": ["hải sản", "tôm", "tép", "cua", "ghẹ", "mực", "nghêu", "sò", "ốc", "hến", "seafood", "shrimp", "prawn", "crab", "squid", "clam", "oyster"],
+    "cá": ["cá", "nước mắm", "fish"],
+    "đậu phộng": ["đậu phộng", "lạc", "peanut"],
+    "sữa": ["sữa", "phô mai", "milk", "cheese", "cream"],
+    "trứng": ["trứng", "egg"],
+    "gluten": ["bột mì", "mì căn", "gluten", "wheat"]
+  },
+  "priority": ["allergen", "budget", "open", "distance", "other"],
+  "channels": [
+    { "id": "foody", "label": "Foody", "site": "foody.vn" },
+    { "id": "tripadvisor", "label": "Tripadvisor", "site": "tripadvisor.com.vn" },
+    { "id": "venue", "label": "Trang hoặc fanpage của quán" }
+  ]
+}

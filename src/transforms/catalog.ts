@@ -1,21 +1,13 @@
-import { estimateModelStep, SERVICE_PRICES, usageCostUsd } from "../core/pricing";
+import { estimateModelStep, usageCostUsd } from "../core/pricing";
 import type { Transform } from "../core/registry";
 import type { Case, CostEstimate, EntityRef } from "../core/types";
 import { braveSearch, extractFindings, findCounterevidence, findIndependentSource } from "./aisLoop";
+import { clarifyRequest } from "./atClarify";
+import { checkHardConditions, coverChannels } from "./offers";
 import { readPage, verifyQuote } from "./readAndVerify";
 
 const free = (basis: string): CostEstimate => ({ usd: 0, basis });
 const unknownPrice = (basis: string, thirdParty?: string): CostEstimate => ({ usd: 0, basis, unknown: true, ...(thirdParty ? { thirdParty } : {}) });
-const brave = (queries: number): CostEstimate => ({
-  usd: SERVICE_PRICES.brave.usdPerCall * queries,
-  basis: `${queries} Brave queries at $5 per 1,000`,
-  thirdParty: "Brave Search API",
-});
-const plus = (a: CostEstimate, b: CostEstimate): CostEstimate => ({
-  usd: a.usd + b.usd,
-  basis: `${a.basis}; ${b.basis}`,
-  ...(a.thirdParty || b.thirdParty ? { thirdParty: a.thirdParty ?? b.thirdParty } : {}),
-});
 
 /** Text the legacy pipeline is asked: the entity the step starts from, or the case objective. */
 export function legacyQuestion(c: Case, inputs: EntityRef[]): string {
@@ -75,9 +67,9 @@ export const TRANSFORMS: Transform[] = [
   verifyQuote,
   findCounterevidence,
   findIndependentSource,
-  notYet({ id: "clarify-request", label: "Làm rõ yêu cầu (AT)", description: "Lập TaskSpec từ yêu cầu của bạn để bạn duyệt.", appliesTo: ["case"], niches: "all", milestone: "M4", estimate: () => estimateModelStep("gpt-6-luna", 3_000, 800) }),
-  notYet({ id: "check-hard-conditions", label: "Kiểm điều kiện HARD", description: "Loại mục vi phạm điều kiện HARD, ghi lý do.", appliesTo: ["offer", "case"], niches: ["shopping", "food"], milestone: "M4", estimate: () => free("Runs in code, 0 tokens") }),
-  notYet({ id: "cover-channels", label: "Phủ thêm kênh bán", description: "Tìm cùng sản phẩm ở các kênh chưa phủ.", appliesTo: ["offer", "case"], niches: ["shopping"], milestone: "M4", estimate: () => plus(brave(4), estimateModelStep("gpt-6.1-terra", 20_000, 800)) }),
+  clarifyRequest,
+  checkHardConditions,
+  coverChannels,
   notYet({ id: "tmdb-lookup", label: "Tra TMDB", description: "Sinh ứng viên phim và kiểm thuộc tính. Miễn phí phi thương mại, phải ghi nguồn.", appliesTo: ["case", "clue", "candidate"], niches: ["movie"], milestone: "M5", estimate: () => free("TMDB API, no charge for non-commercial use, 0 tokens") }),
   notYet({ id: "wikidata-query", label: "Truy vấn Wikidata", description: "Tìm theo thể loại, đài phát, năm.", appliesTo: ["case", "clue", "candidate"], niches: ["movie", "music"], milestone: "M5", estimate: () => free("Wikidata SPARQL, 0 tokens") }),
   notYet({ id: "wayback-schedule", label: "Tìm lịch phát cũ (Wayback)", description: "Đọc lịch phát đã lưu trữ để kiểm bối cảnh xem.", appliesTo: ["clue", "candidate"], niches: ["movie"], milestone: "M5", estimate: () => estimateModelStep("gpt-6.1-terra", 15_000, 600) }),
