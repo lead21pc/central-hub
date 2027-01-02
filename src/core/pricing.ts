@@ -1,6 +1,9 @@
 import type { CostEstimate } from "./types";
 
-/** USD per 1M tokens, from the OpenAI pricing page as read on 2027-01-02. */
+/**
+ * USD per 1M tokens, standard tier, short context (requests up to 272,000 input tokens; longer
+ * requests cost more). From the OpenAI pricing page and the GPT-6.1 Sol announcement, read 2027-01-02.
+ */
 export interface ModelPrice {
   input: number;
   cachedInput?: number;
@@ -10,9 +13,16 @@ export interface ModelPrice {
 export const MODEL_PRICES: Record<string, ModelPrice> = {
   "gpt-6-luna": { input: 0.1, cachedInput: 0.01, output: 0.5 },
   "gpt-6.1-terra": { input: 1, cachedInput: 0.05, output: 5 },
-  "gpt-6.2-sol": { input: 2, output: 10 },
-  "gpt-6.3-astra": { input: 8, output: 40 },
+  "gpt-6.1-sol": { input: 2, cachedInput: 0.1, output: 10 },
+  "gpt-6.2-sol": { input: 2, cachedInput: 0.1, output: 10 },
+  "gpt-6.3-astra": { input: 8, cachedInput: 0.4, output: 40 },
 };
+
+/** Price of a model, also when the provider reports it with a date suffix (gpt-6.1-terra-2026-10-01). */
+export function priceFor(model: string): ModelPrice | null {
+  const m = model.trim().toLowerCase();
+  return MODEL_PRICES[m] ?? MODEL_PRICES[m.replace(/-\d{4}-\d{2}-\d{2}$/, "")] ?? null;
+}
 
 /** USD per call for services priced per request. */
 export const SERVICE_PRICES: Record<string, { usdPerCall: number; note: string }> = {
@@ -21,7 +31,7 @@ export const SERVICE_PRICES: Record<string, { usdPerCall: number; note: string }
 };
 
 export function modelCostUsd(model: string, inputTokens: number, outputTokens: number, cachedTokens = 0): number | null {
-  const price = MODEL_PRICES[model];
+  const price = priceFor(model);
   if (!price) return null;
   const cached = Math.min(cachedTokens, inputTokens);
   const cachedRate = price.cachedInput ?? price.input;

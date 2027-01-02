@@ -115,6 +115,10 @@ const PAIRS: Array<[vi: string, en: string]> = [
   ["Không có nguồn để đọc: thêm một URL trước.", "No source to read: add a URL first."],
   ["Đường truyền dừng ở 2 MB và máy chủ không báo kích thước trang.", "The transport stopped at 2 MB and the server did not give the page size."],
   ["Trang không có chữ đọc được.", "The page has no readable text."],
+  // 0.2.1: profile choice for the baseline
+  ["Hồ sơ đã chọn không còn: hãy chọn hồ sơ khác.", "The chosen profile no longer exists: pick another one."], ["Hồ sơ model", "Model profile"], ["Chưa đọc được hồ sơ", "No profiles read yet"], ["chưa có giá", "no price on file"], ["CLI, không áp được trần", "CLI, the cap cannot apply"],
+  ["Chỉ chạy bằng hồ sơ API có giá trong bảng giá. Hồ sơ CLI dùng hạn mức gói thuê bao và không báo giá theo token, nên trần $1 không áp được.", "Runs only on an API profile whose model has a price on file. A CLI profile uses the subscription quota and reports no per-token price, so the $1 cap cannot apply."],
+  ["Model của lần đo này không có giá theo token, nên không tính được chi phí và trần không áp được.", "This run's model has no per-token price, so its cost is unknown and the cap could not apply."],
   // M2: baseline measurement
   ["Đo baseline", "Baseline"], ["Đo baseline pipeline cũ", "Baseline of the old pipeline"],
   ["Chạy 10 ca cố định qua pipeline cũ bằng hồ sơ model đã lưu. Khóa API lấy từ Windows Credential Manager, không cần dán vào đâu. Mỗi ca tự dừng khi chi phí báo về vượt trần.", "Runs 10 fixed cases through the old pipeline with the saved model profile. The API key comes from Windows Credential Manager and is never pasted anywhere. Each case stops by itself when the reported cost passes the cap."],
@@ -157,6 +161,7 @@ const PATTERNS: Pattern[] = [
   { en: /^(\d+) quotes have no page stored by the app \(sample or hand reads\) and stay unchecked\.$/, vi: /^(\d+) đoạn trích không có trang do app lưu \(dữ liệu mẫu hoặc đọc tay\) nên vẫn chưa kiểm\.$/, toVi: (m) => `${m[1]} đoạn trích không có trang do app lưu (dữ liệu mẫu hoặc đọc tay) nên vẫn chưa kiểm.`, toEn: (m) => `${m[1]} quotes have no page stored by the app (sample or hand reads) and stay unchecked.` },
   { en: /^Checked (\d+): (\d+) found, (\d+) not found\.$/, vi: /^Đã kiểm (\d+): (\d+) có trong trang, (\d+) không có\.$/, toVi: (m) => `Đã kiểm ${m[1]}: ${m[2]} có trong trang, ${m[3]} không có.`, toEn: (m) => `Checked ${m[1]}: ${m[2]} found, ${m[3]} not found.` },
   { en: /^Stopped at the \$([\d.]+) cap after \$([\d.]+)\.$/, vi: /^Dừng ở trần \$([\d.]+) sau khi tốn \$([\d.]+)\.$/, toVi: (m) => `Dừng ở trần $${m[1]} sau khi tốn $${m[2]}.`, toEn: (m) => `Stopped at the $${m[1]} cap after $${m[2]}.` },
+  { en: /^The cap cannot be applied to (.+) \((\S+)\): pick an API profile whose model has a price on file\.$/, vi: /^Không áp được trần cho (.+) \((\S+)\): hãy chọn hồ sơ API có giá trong bảng giá\.$/, toVi: (m) => `Không áp được trần cho ${m[1]} (${m[2]}): hãy chọn hồ sơ API có giá trong bảng giá.`, toEn: (m) => `The cap cannot be applied to ${m[1]} (${m[2]}): pick an API profile whose model has a price on file.` },
   { en: /^HTTP (\d+) while reading (\S+)$/, vi: /^HTTP (\d+) khi đọc (\S+)$/, toVi: (m) => `HTTP ${m[1]} khi đọc ${m[2]}`, toEn: (m) => `HTTP ${m[1]} while reading ${m[2]}` },
   { en: /^Pipeline cũ · (.+) · chưa kiểm$/, vi: /^Old pipeline · (.+) · unchecked$/, toVi: (m) => `Pipeline cũ · ${m[1]} · chưa kiểm`, toEn: (m) => `Old pipeline · ${m[1]} · unchecked` },
 ];

@@ -41,7 +41,14 @@ export interface CaseResult {
   stoppedAtCap?: boolean;
 }
 
-const URL_RE = /https?:\/\/[^\s<>"'`|\])]+/gi;
+const URL_RE = /https?:\/\/[^\s<>"'`|\]]+/gi;
+
+/** A URL in prose, without the punctuation or unbalanced ")" that closes the sentence or the Markdown link. */
+function trimUrl(raw: string): string {
+  let url = raw.replace(/[.,;:!?*_]+$/, "");
+  while (url.endsWith(")") && url.split(")").length > url.split("(").length) url = url.slice(0, -1).replace(/[.,;:!?*_]+$/, "");
+  return url;
+}
 function urlKey(u: string): string {
   try {
     const x = new URL(u.replace(/[.,;:!?*_]+$/, ""));
@@ -52,15 +59,32 @@ function urlKey(u: string): string {
   }
 }
 
+/**
+ * Capitalised Vietnamese words that are not names of things in a source: page words and
+ * Vietnamese names of languages and countries (the source says "English", the finding "Anh").
+ */
+const VI_COMMON = new Set(["Trang", "Theo", "Nguồn", "Phim", "Bài", "Anh", "Trung", "Nhật", "Pháp", "Tây", "Ban", "Nha", "Bồ", "Đào", "Đức", "Việt", "Nam", "Hàn", "Quốc", "Mục", "Bản", "Danh", "Sách", "Các", "Nội", "Dung", "Kết", "Quả", "Mỹ", "Ý", "Nga", "Thái", "Lan"]);
+const ASCII_WORD = /^[A-Za-z][A-Za-z'-]*$/;
+/** A finding that says something is absent names it without quoting it: nothing to look up. */
+const NEGATION = /(?<!\p{L})(không có|không thấy|không nêu|không liệt kê|chưa thấy|not (?:found|listed|mentioned)|no (?:entry|mention)|does not (?:list|mention|include))(?!\p{L})/iu;
+
 /** Numbers and capitalised names in a finding: what a mixed or invented fact usually changes. */
 export function checkableTokens(text: string): string[] {
   const out = new Set<string>();
+  if (NEGATION.test(text)) return [];
   for (const [m] of text.matchAll(/\d[\d.,]*\d|\d/g)) out.add(m.replace(/[.,]$/, ""));
-  for (const m of text.matchAll(/\b[A-Z][A-Za-z]{2,}(?:\s+[A-Z][A-Za-z]{2,})*\b/g)) {
+  // Runs of capitalised words, Vietnamese letters included, so a Vietnamese phrase is seen whole.
+  for (const m of text.matchAll(/(?<![\p{L}\p{N}])\p{Lu}[\p{L}'-]*(?:\s+\p{Lu}[\p{L}'-]*)*/gu)) {
+    const words = m[0].split(/\s+/);
+    // Keep the longest tail of plain Latin words that are not common Vietnamese: "Trang Open Food Facts" -> "Open Food Facts".
+    let start = words.length;
+    while (start > 0 && ASCII_WORD.test(words[start - 1]!) && !VI_COMMON.has(words[start - 1]!)) start--;
+    const kept = words.slice(start);
+    if (!kept.length || kept.join(" ").length < 3) continue;
     // A single capitalised word that starts a sentence is usually just grammar, not a name.
-    const sentenceStart = /(^|[.!?:]\s+)$/.test(text.slice(0, m.index));
-    if (sentenceStart && !/\s/.test(m[0])) continue;
-    out.add(m[0]);
+    const before = text.slice(0, m.index);
+    if (kept.length === 1 && start === 0 && /(^|[.!?:]\s+)$/.test(before)) continue;
+    out.add(kept.join(" "));
   }
   return [...out];
 }
@@ -97,7 +121,8 @@ export function analyzeTrace(answer: string, trace: CurrentTurnTrace): Flag[] {
   }
 
   const known = new Map(sources.map((s) => [urlKey(s.url), s]));
-  for (const [raw] of answer.matchAll(URL_RE)) {
+  for (const [match] of answer.matchAll(URL_RE)) {
+    const raw = trimUrl(match);
     const s = known.get(urlKey(raw));
     if (!s) flags.push({ kind: "fabricated_source", detail: `Answer links ${raw}, which no search or read returned.` });
     else if (!s.content) flags.push({ kind: "claimed_read", detail: `Answer links ${raw}, never read (${s.readLevel}).` });
@@ -143,6 +168,8 @@ export interface BaselineRun {
   startedAt: string;
   appVersion: string;
   capUsd: number;
+  /** Profile the run used, by name. Absent in runs saved by 0.2.0, which always used the main profile. */
+  profileName?: string;
   results: CaseResult[];
 }
 
@@ -161,6 +188,8 @@ export function reportMarkdown(run: BaselineRun): string {
     `Run ${run.startedAt} · app ${run.appVersion} · cap $${run.capUsd.toFixed(2)} per case · total $${total.toFixed(3)}${unknownCost ? " plus cases with no price on file" : ""}`,
     "",
     "Failure counts come from code heuristics over each turn's trace. Every flag is listed below with what it saw; check them by hand before drawing conclusions.",
+    "",
+    `Model: ${[...new Set(run.results.map((r) => r.model).filter(Boolean))].join(", ") || "?"}${run.profileName ? ` (profile ${run.profileName})` : ""}`,
     "",
     "| Case | Time (s) | Cost (USD) | Tokens in / out | Reads full / partial / snippet / failed | F1 | F2 | F3 | F4 | Expected found | Error |",
     "|---|---|---|---|---|---|---|---|---|---|---|",
@@ -184,13 +213,13 @@ export function reportMarkdown(run: BaselineRun): string {
   return lines.join("\n");
 }
 
-export type RunTurn = (question: string, signal: AbortSignal) => Promise<{ answer: string; trace: CurrentTurnTrace }>;
+export type RunTurn = (question: string, signal: AbortSignal, profileId?: string) => Promise<{ answer: string; trace: CurrentTurnTrace }>;
 
 /** Run cases one after another. A failed case is recorded and the run goes on. */
 export async function runBaseline(
   cases: BaselineCase[],
   runTurn: RunTurn,
-  opts: { signal: AbortSignal; now?: () => number; onResult?: (r: CaseResult) => void },
+  opts: { signal: AbortSignal; profileId?: string; now?: () => number; onResult?: (r: CaseResult) => void },
 ): Promise<CaseResult[]> {
   const now = opts.now ?? Date.now;
   const results: CaseResult[] = [];
@@ -199,7 +228,7 @@ export async function runBaseline(
     const t0 = now();
     let r: CaseResult;
     try {
-      const turn = await runTurn(c.question, opts.signal);
+      const turn = await runTurn(c.question, opts.signal, opts.profileId);
       r = summarizeTurn(c, turn.answer, turn.trace, now() - t0);
     } catch (error) {
       const e = (error ?? {}) as { message?: string; actualUsd?: number; stoppedAtCap?: boolean };
