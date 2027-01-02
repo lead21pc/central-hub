@@ -34,8 +34,10 @@ export function StepQueue(props: { c: Case; onApprove: (id: string) => void; onS
               <span className="ais-quiet">{t("lượt")} {s.turn}</span>
             </div>
             <div className="ais-step-cost">
-              {s.actualUsd !== undefined ? `${t("thật")} ${formatUsd(s.actualUsd)}` : s.estimate.unknown ? t("giá chưa biết") : `${t("ước")} ${formatUsd(s.estimate.usd)}`}
+              {s.estimate.unknown ? t("giá chưa biết") : `${t("ước")} ${formatUsd(s.estimate.usd)}`}
+              {s.actualUsd !== undefined ? <strong> · {t("thật")} {formatUsd(s.actualUsd)}</strong> : null}
               <span className="ais-quiet"> · {t(s.estimate.basis)}{s.estimate.thirdParty ? ` · ${t("trả phí")}: ${s.estimate.thirdParty}` : ""}</span>
+              {s.actualBasis && s.actualBasis !== s.estimate.basis ? <div className="ais-quiet">{t("Chi phí thật")}: {t(s.actualBasis)}</div> : null}
             </div>
             {s.log.length ? <div className="ais-quiet ais-step-log">{t(s.log.at(-1) ?? "")}</div> : null}
             {s.status === "proposed" || s.status === "blocked_by_cap" ? (

@@ -76,6 +76,8 @@ export function startNewTurn(c: Case, now = new Date().toISOString()): Case {
   return { ...c, turn: c.turn + 1, updatedAt: now };
 }
 
+const s0 = (c: Case, id: string) => c.steps.find((s) => s.id === id);
+
 function applyAdditions(c: Case, r: TransformResult): Case {
   const a = r.add;
   const next: Case = {
@@ -83,7 +85,10 @@ function applyAdditions(c: Case, r: TransformResult): Case {
     notes: [...c.notes, ...(a.notes ?? [])],
     sources: [...c.sources, ...(a.sources ?? [])],
     reads: [...c.reads, ...(a.reads ?? [])],
-    quotes: [...c.quotes, ...(a.quotes ?? [])],
+    quotes: [...c.quotes, ...(a.quotes ?? [])].map((q) => {
+      const check = a.quoteChecks?.find((x) => x.quoteId === q.id);
+      return check ? { ...q, verified: check.verified, ...(check.offset !== undefined ? { offset: check.offset } : {}) } : q;
+    }),
     candidates: [...c.candidates, ...(a.candidates ?? [])],
     matches: [...c.matches, ...(a.matches ?? [])],
     offers: [...c.offers, ...(a.offers ?? [])],
@@ -111,11 +116,15 @@ export async function runStep(reg: Registry, c: Case, stepId: string, services: 
     const result = await t.run({ case: running, inputs, services, signal });
     const merged = applyAdditions(running, result);
     return {
-      ...withStep(merged, stepId, (s) => ({ ...s, status: "done", actualUsd: result.actualUsd, log: [...s.log, ...result.log, `Finished ${nowIso(services)}.`] })),
+      ...withStep(merged, stepId, (s) => ({ ...s, status: "done", actualUsd: result.actualUsd, ...(result.actualBasis ? { actualBasis: result.actualBasis } : {}), log: [...s.log, ...result.log, `Finished ${nowIso(services)}.`] })),
       updatedAt: nowIso(services),
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return withStep(running, stepId, (s) => ({ ...s, status: "failed", actualUsd: s.actualUsd ?? 0, log: [...s.log, `Failed: ${message}`] }));
+    // A step that failed part-way may still have been billed. Without a measured figure the cap keeps the estimate.
+    const measured = (error as { actualUsd?: unknown } | null)?.actualUsd;
+    const actualUsd = typeof measured === "number" ? measured : s0(running, stepId)?.estimate.usd ?? 0;
+    return withStep(running, stepId, (s) => ({ ...s, status: "failed", actualUsd,
+      actualBasis: typeof measured === "number" ? "Measured before the failure" : "Failed before usage was known: counted at the estimate", log: [...s.log, `Failed: ${message}`] }));
   }
 }

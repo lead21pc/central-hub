@@ -1,6 +1,6 @@
 # Security
 
-The current scope is source version `0.1.0` of Authority Integrity Search (AIS) on Windows. No patch timeline or older-version support commitment has been established. macOS/Linux are unsupported; compatibility across all Windows 10/11 versions has not been confirmed.
+The current scope is source version `0.2.0` of Authority Integrity Search (AIS) on Windows. No patch timeline or older-version support commitment has been established. macOS/Linux are unsupported; compatibility across all Windows 10/11 versions has not been confirmed.
 
 ## Reporting
 

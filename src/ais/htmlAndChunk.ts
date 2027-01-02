@@ -146,6 +146,12 @@ export function cleanPageContent(rawText: string): string {
 
 /** Same as cleanPageContent, also reporting the length before the cut so callers can flag it. */
 export function cleanPage(rawText: string): { text: string; fullLength: number } {
+  const full = cleanPageFull(rawText);
+  return { text: full.slice(0, MAX_CLEAN_PAGE_CHARS).trimEnd(), fullLength: full.length };
+}
+
+/** The whole cleaned page, with no length cut. The workbench page reader stores this text. */
+export function cleanPageFull(rawText: string): string {
   const cleaned: string[] = [];
 
   for (const line of rawText.replace(/\u00a0/g, " ").split(/\r?\n/)) {
@@ -162,6 +168,5 @@ export function cleanPage(rawText: string): { text: string; fullLength: number }
     cleaned.push(para);
   }
 
-  const full = cleaned.join("\n\n");
-  return { text: full.slice(0, MAX_CLEAN_PAGE_CHARS).trimEnd(), fullLength: full.length };
+  return cleaned.join("\n\n");
 }

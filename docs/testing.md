@@ -6,6 +6,10 @@
 
 Before offline testing, ensure `CENTRAL_HUB_API_BINARY`, `CENTRAL_HUB_LIVE_BINARY`, and `CENTRAL_HUB_COMPAT_DATA` are unset. Do not use `--ignored` or `--include-ignored` in CI.
 
+## Baseline of the old pipeline (in the app, 0.2.0)
+
+The **Đo baseline** tab runs ten fixed cases (`src/measure/baselineCases.ts`) through the old pipeline in the desktop app, with the saved main profile and the key from Windows Credential Manager. Nothing is set by environment variable and no key is copied anywhere. It **consumes API credit and Brave queries**: the tab shows the estimate before you approve the run, and each case stops as soon as reported usage passes the $1 cap. Usage is added to the usage ledger. The report (Markdown and JSON) counts the four failures from each turn's trace with code heuristics (`src/measure/baseline.ts`) and lists every flag with what it saw. It includes the answers: review it before sharing.
+
 ## Real API: initial resolution
 
 Source: `src/hub/__tests__/specialistApiLive.test.ts` and Rust helper `http_net::tests::live_initial_resolution_api_request`.

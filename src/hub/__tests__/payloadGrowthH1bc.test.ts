@@ -443,7 +443,9 @@ describe("Tranche D — H1b model payload and H1c persistence containment", () =
     // Reloaded compact trace renders CurrentTraceView cleanly
     const html = renderToStaticMarkup(createElement(CurrentTraceView, { trace: persistedTrace }));
     expect(html).toContain("https://measure.example/doc-1");
-    expect(html).toContain("Page read");
+    // The page was cut at 80,000 characters: shown as partly read with its share, never as read (M2).
+    expect(html).toContain("Partly read, 97%");
+    expect(html).not.toContain("Page read");
     expect(html).toContain("Actually read sources (1):");
 
     // In-memory session and persisted/exported compact session remain equivalent for re-import deduplication

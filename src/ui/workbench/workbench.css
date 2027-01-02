@@ -106,3 +106,22 @@ button.ais-grid-row:hover { background: var(--panel-2); }
   .ais-body { grid-template-columns: 200px minmax(0, 1fr); }
   .ais-details { grid-column: 1 / -1; border-left: none; border-top: 1px solid var(--border); max-height: 40vh; }
 }
+
+/* M2: sources, quotes to check, baseline measurement */
+.ais-sources { list-style: none; margin: 0; padding: 0; }
+.ais-source-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; width: 100%; text-align: left; background: transparent; color: var(--text); border: none; border-top: 1px solid var(--border); padding: 6px 4px; font: inherit; cursor: pointer; }
+.ais-source-row:hover { background: var(--panel-2); }
+.ais-source-row.is-selected { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.ais-source-title { overflow-wrap: anywhere; }
+.ais-quote-add { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.ais-quote-add textarea { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px; font: inherit; resize: vertical; }
+.ais-measure-tab { overflow-y: auto; }
+.ais-measure { max-width: 1100px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.ais-measure-cases { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 8px; }
+.ais-measure-cases li { border-top: 1px solid var(--border); padding-top: 8px; }
+.ais-measure-cases label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+.ais-measure-actions { margin-top: 10px; }
+.ais-table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+.ais-table th, .ais-table td { border-top: 1px solid var(--border); padding: 6px; text-align: left; vertical-align: top; }
+.ais-table th { color: var(--muted); font-weight: 600; }
+.ais-table td.is-bad { color: var(--err); font-weight: 600; }

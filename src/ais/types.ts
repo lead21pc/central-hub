@@ -96,6 +96,12 @@ export interface EvidenceSource {
   title: string;
   url: string;
   readLevel: AisReadLevel;
+  /**
+   * For extracted pages: share of the page the model was given, 0..100. Below 100 the page was
+   * cut (at 80,000 characters or by the transport) and is shown as partly read. null: cut, share
+   * unknown. Absent in traces saved before 0.2.0.
+   */
+  coveragePct?: number | null;
   snippet?: string;
   content?: string;
   error?: string;

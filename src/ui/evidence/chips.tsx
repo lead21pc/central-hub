@@ -44,17 +44,17 @@ export function OriginChip({ origin }: { origin: CandidateOrigin }) {
     : <Chip tone="warn" title={t("Model tự nhớ ra, chưa có nguồn")}>MODEL_RECALL</Chip>;
 }
 
-export function readLabel(level: ReadLevel | "none", pct: number | undefined, t: (s: string) => string): string {
+export function readLabel(level: ReadLevel | "none", pct: number | null | undefined, t: (s: string) => string): string {
   switch (level) {
     case "full": return t("Đọc trọn 100%");
-    case "partial": return t("Đọc một phần {0}%").replace("{0}", String(Math.round(pct ?? 0)));
+    case "partial": return pct === null || pct === undefined ? t("Đọc một phần, không rõ %") : t("Đọc một phần {0}%").replace("{0}", String(Math.floor(pct)));
     case "snippet": return t("Chỉ snippet");
     case "unmeasured": return t("Đọc tay, chưa đo %");
     case "failed": return t("Đọc lỗi");
     default: return t("Chưa đọc");
   }
 }
-export function ReadBadge({ level, pct }: { level: ReadLevel | "none"; pct?: number }) {
+export function ReadBadge({ level, pct }: { level: ReadLevel | "none"; pct?: number | null }) {
   const t = useT();
   const tone: Tone = level === "full" ? "ok" : level === "partial" || level === "unmeasured" ? "info" : level === "none" ? "muted" : "warn";
   return <Chip tone={tone}>{readLabel(level, pct, t)}</Chip>;

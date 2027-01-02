@@ -30,6 +30,10 @@ export function quoteCanSupport(quote: Quote | undefined, read: ReadRecord | und
 
 export function readRecordViolations(read: ReadRecord): Violation[] {
   const out: Violation[] = [];
+  if (read.coveragePct === null) {
+    if (read.level !== "partial") out.push({ entityId: read.id, rule: "unknown-coverage-is-partial", message: "Only a partial read may have unknown coverage." });
+    return out;
+  }
   if (read.coveragePct < 0 || read.coveragePct > 100) {
     out.push({ entityId: read.id, rule: "coverage-range", message: "coveragePct must be within 0..100." });
   }
