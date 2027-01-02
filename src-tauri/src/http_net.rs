@@ -38,6 +38,10 @@ fn is_cancelled(rx: &Option<watch::Receiver<bool>>) -> bool {
 }
 
 const MAX_SAFE_FETCH_BYTES: usize = 2 * 1024 * 1024; // 2 MB cap
+/// Largest body the workbench page reader may ask for, so long pages and PDFs are read to the end.
+const MAX_READER_FETCH_BYTES: usize = 32 * 1024 * 1024;
+const BROWSER_USER_AGENT: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 AIS/0.3";
 const MAX_SAFE_REDIRECTS: usize = 5;
 const MAX_STREAM_LINE_BYTES: usize = 4 * 1024 * 1024; // 4 MiB buffered line cap
 const MAX_API_HTTP_RESPONSE_BYTES: usize = 16 * 1024 * 1024; // 16 MiB cap for JSON / Brave API bodies
@@ -175,6 +179,55 @@ fn decode_page_body(bytes: &[u8], content_type: &str) -> String {
 fn is_supported_read_content_type(raw: &str) -> bool {
     let media_type = normalize_read_content_type(raw);
     SUPPORTED_READ_CONTENT_TYPES.contains(&media_type.as_str())
+}
+
+/// A PDF by its Content-Type, or a generic binary type on a URL whose path ends in `.pdf`.
+fn is_pdf_response(content_type: &str, url: &reqwest::Url) -> bool {
+    match normalize_read_content_type(content_type).as_str() {
+        "application/pdf" | "application/x-pdf" => true,
+        "application/octet-stream" | "binary/octet-stream" | "application/download" | "" => {
+            url.path().to_ascii_lowercase().ends_with(".pdf")
+        }
+        _ => false,
+    }
+}
+
+/// Text of a PDF. The parser runs on a blocking thread, and a panic inside it becomes an error.
+async fn extract_pdf_text(bytes: Vec<u8>, time_left: Duration) -> Result<String, String> {
+    if !bytes.starts_with(b"%PDF-") {
+        return Err("The response is not a PDF file.".into());
+    }
+    let job = tokio::task::spawn_blocking(move || {
+        std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(&bytes))
+    });
+    let text = match tokio::time::timeout(time_left, job).await {
+        Err(_) => return Err("Reading the PDF text timed out (READ timeout).".into()),
+        Ok(Err(e)) => return Err(format!("Could not read the PDF: {e}")),
+        Ok(Ok(Err(_))) => return Err("Could not read the PDF: the parser failed on this file.".into()),
+        Ok(Ok(Ok(Err(e)))) => return Err(format!("Could not read the PDF: {e}")),
+        Ok(Ok(Ok(Ok(text)))) => text,
+    };
+    if text.trim().is_empty() {
+        return Err("The PDF has no text layer (a scanned image); it cannot be read as text.".into());
+    }
+    Ok(text)
+}
+
+/// Options of the workbench page reader. The legacy pipeline uses the defaults.
+#[derive(Debug, Clone, Copy)]
+pub struct SafeFetchOptions {
+    /// Send the headers a desktop browser sends. Used once after an HTTP 403.
+    pub browser_like: bool,
+    /// Body size at which the fetch stops and reports a truncated page.
+    pub max_bytes: usize,
+    /// Accept PDF files and return their text.
+    pub allow_pdf: bool,
+}
+
+impl Default for SafeFetchOptions {
+    fn default() -> Self {
+        Self { browser_like: false, max_bytes: MAX_SAFE_FETCH_BYTES, allow_pdf: false }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -846,6 +899,9 @@ pub async fn safe_fetch_web_page(
     request_id: Option<String>,
     url: String,
     timeout_secs: Option<u64>,
+    browser_like: Option<bool>,
+    max_bytes: Option<usize>,
+    allow_pdf: Option<bool>,
 ) -> Result<SafeFetchResult, String> {
     let _guard = request_id
         .as_deref()
@@ -853,8 +909,15 @@ pub async fn safe_fetch_web_page(
         .filter(|id| !id.is_empty())
         .map(|id| active_requests.register(id));
     let cancel_rx = _guard.as_ref().map(|g| g.receiver());
+    let opts = SafeFetchOptions {
+        browser_like: browser_like.unwrap_or(false),
+        max_bytes: max_bytes
+            .unwrap_or(MAX_SAFE_FETCH_BYTES)
+            .clamp(64 * 1024, MAX_READER_FETCH_BYTES),
+        allow_pdf: allow_pdf.unwrap_or(false),
+    };
 
-    safe_fetch_web_page_inner(
+    safe_fetch_web_page_with(
         &url,
         timeout_secs,
         cancel_rx,
@@ -865,16 +928,34 @@ pub async fn safe_fetch_web_page(
                 .map(|iter| iter.collect::<Vec<_>>())
                 .map_err(|e| format!("Could not resolve DNS for '{host}': {e}"))
         },
+        opts,
     )
     .await
 }
 
+#[cfg(test)]
 async fn safe_fetch_web_page_inner<IpCheck, Lookup, LookupFut>(
+    url: &str,
+    timeout_secs: Option<u64>,
+    cancel_rx: Option<watch::Receiver<bool>>,
+    is_blocked: IpCheck,
+    lookup: Lookup,
+) -> Result<SafeFetchResult, String>
+where
+    IpCheck: Fn(IpAddr) -> bool,
+    Lookup: FnMut(String, u16) -> LookupFut,
+    LookupFut: Future<Output = Result<Vec<SocketAddr>, String>>,
+{
+    safe_fetch_web_page_with(url, timeout_secs, cancel_rx, is_blocked, lookup, SafeFetchOptions::default()).await
+}
+
+async fn safe_fetch_web_page_with<IpCheck, Lookup, LookupFut>(
     url: &str,
     timeout_secs: Option<u64>,
     mut cancel_rx: Option<watch::Receiver<bool>>,
     is_blocked: IpCheck,
     mut lookup: Lookup,
+    opts: SafeFetchOptions,
 ) -> Result<SafeFetchResult, String>
 where
     IpCheck: Fn(IpAddr) -> bool,
@@ -930,16 +1011,36 @@ where
             return Err("Web page fetch timed out (READ timeout).".into());
         }
         let client = build_pinned_safe_fetch_client(&target, remaining)?;
-        let req = client
-            .get(current.clone())
-            .header(
-                USER_AGENT,
-                HeaderValue::from_static("CentralHubAIS/2.0 (Personal Research Client)"),
-            )
-            .header(
-                ACCEPT,
-                HeaderValue::from_static("text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1"),
-            );
+        let req = if opts.browser_like {
+            client
+                .get(current.clone())
+                .header(USER_AGENT, HeaderValue::from_static(BROWSER_USER_AGENT))
+                .header(
+                    ACCEPT,
+                    HeaderValue::from_static(
+                        "text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf;q=0.9,*/*;q=0.8",
+                    ),
+                )
+                .header(
+                    reqwest::header::ACCEPT_LANGUAGE,
+                    HeaderValue::from_static("en-US,en;q=0.9,vi;q=0.8"),
+                )
+        } else {
+            client
+                .get(current.clone())
+                .header(
+                    USER_AGENT,
+                    HeaderValue::from_static("CentralHubAIS/2.0 (Personal Research Client)"),
+                )
+                .header(
+                    ACCEPT,
+                    HeaderValue::from_static(if opts.allow_pdf {
+                        "text/html,application/xhtml+xml,text/plain;q=0.9,application/pdf;q=0.8,*/*;q=0.1"
+                    } else {
+                        "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1"
+                    }),
+                )
+        };
 
         let resp = tokio::select! {
             biased;
@@ -981,7 +1082,8 @@ where
             return Err(format!("HTTP {status_code} while fetching '{}'", current));
         }
 
-        if !is_supported_read_content_type(&content_type) {
+        let is_pdf = opts.allow_pdf && is_pdf_response(&content_type, &current);
+        if !is_pdf && !is_supported_read_content_type(&content_type) {
             let shown = if content_type.trim().is_empty() {
                 "<missing>"
             } else {
@@ -1011,8 +1113,8 @@ where
                 break;
             };
             let chunk = chunk_res.map_err(|e| format!("Could not read the web page stream: {e}"))?;
-            if buf.len() + chunk.len() > MAX_SAFE_FETCH_BYTES {
-                let remaining = MAX_SAFE_FETCH_BYTES.saturating_sub(buf.len());
+            if buf.len() + chunk.len() > opts.max_bytes {
+                let remaining = opts.max_bytes.saturating_sub(buf.len());
                 buf.extend_from_slice(&chunk[..remaining]);
                 truncated = true;
                 break;
@@ -1021,6 +1123,25 @@ where
         }
 
         let received_bytes = buf.len();
+        if is_pdf {
+            if truncated {
+                return Err(format!(
+                    "The PDF is larger than {} MB and was not read; a cut PDF cannot be parsed.",
+                    opts.max_bytes / (1024 * 1024)
+                ));
+            }
+            let time_left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let text = extract_pdf_text(buf, time_left.max(Duration::from_secs(5))).await?;
+            return Ok(SafeFetchResult {
+                final_url: current.to_string(),
+                status: status_code,
+                content_type: "application/pdf".into(),
+                body: text,
+                truncated: false,
+                received_bytes,
+                total_bytes,
+            });
+        }
         let body = decode_page_body(&buf, &content_type);
         return Ok(SafeFetchResult {
             final_url: current.to_string(),
@@ -2604,5 +2725,42 @@ mod tests {
                 "failed for input: {input}"
             );
         }
+    }
+
+    fn m3_minimal_pdf(text: &str) -> Vec<u8> {
+        let stream = format!("BT /F1 12 Tf 72 720 Td ({text}) Tj ET");
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        ];
+        let mut out = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.push_str(&format!("{} 0 obj\n{o}\nendobj\n", i + 1));
+        }
+        let xref = out.len();
+        out.push_str(&format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1));
+        for o in offsets {
+            out.push_str(&format!("{o:010} 00000 n \n"));
+        }
+        out.push_str(&format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1));
+        out.into_bytes()
+    }
+
+    #[tokio::test]
+    async fn m3_pdf_text_is_extracted_and_non_pdf_bytes_are_refused() {
+        let text = extract_pdf_text(m3_minimal_pdf("Disney Channel Asia schedule 2004"), Duration::from_secs(10))
+            .await
+            .expect("text layer");
+        assert!(text.contains("Disney Channel Asia schedule 2004"), "{text:?}");
+        assert!(extract_pdf_text(b"<html>not a pdf</html>".to_vec(), Duration::from_secs(5)).await.is_err());
+        let url = reqwest::Url::parse("https://example.org/files/Report.PDF").unwrap();
+        assert!(is_pdf_response("application/octet-stream", &url));
+        assert!(is_pdf_response("application/pdf", &reqwest::Url::parse("https://example.org/x").unwrap()));
+        assert!(!is_pdf_response("application/octet-stream", &reqwest::Url::parse("https://example.org/x.bin").unwrap()));
     }
 }

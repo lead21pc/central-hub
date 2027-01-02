@@ -76,6 +76,18 @@ export interface Source {
   /** Copies of the same origin share a group and count as one independent source. */
   originGroup: string;
   authority: Authority;
+  /** The search result text. Shown as a lead only: a snippet is never a read and never evidence. */
+  snippet?: string;
+  /** The search step that found this source, when a search found it. */
+  foundBy?: SourceFinding;
+}
+
+export interface SourceFinding {
+  stepId: string;
+  query: string;
+  /** search: the first search; counter: a search for evidence against a claim; independent: for another origin. */
+  purpose: "search" | "counter" | "independent";
+  forClaimId?: string;
 }
 
 /**
@@ -123,6 +135,26 @@ export interface Claim {
   /** Pages consulted for this claim that gave no verbatim quote. They never make a verdict. */
   readIds?: string[];
   note?: string;
+  /** A finding the app read in a page, rather than a claim you typed. */
+  origin?: "user" | "finding";
+  /** How this finding bears on another claim of the case, as the model judged it. Its quote is checked in code. */
+  stance?: { claimId: string; relation: "supports" | "contradicts" };
+}
+
+/**
+ * One page sent to the model. Each page is sent once, in parts when it is long, so the record
+ * says how many parts reached the model. A page whose parts did not all reach it was read in part.
+ */
+export interface ModelRead {
+  id: string;
+  pageHash: string;
+  readRecordId: string;
+  stepId: string;
+  model: string;
+  chunksSent: number;
+  chunksTotal: number;
+  charsSent: number;
+  at: string;
 }
 
 export type ConditionState = "met" | "not_met" | "unknown";
@@ -216,6 +248,8 @@ export interface Case {
   matches: ClueMatch[];
   questions: NarrowingQuestion[];
   steps: Step[];
+  /** Pages sent to the model. Absent in cases saved before M3. */
+  modelReads?: ModelRead[];
   /** Free-form answer text from the legacy pipeline, kept apart from verified evidence. */
   notes: Array<{ id: string; label: string; text: string; createdAt: string }>;
 }

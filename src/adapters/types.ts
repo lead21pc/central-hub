@@ -20,6 +20,13 @@ export interface ModelRequest {
   temperature?: number;
   jsonMode?: boolean;
   jsonSchema?: Record<string, unknown>;
+  /**
+   * Leading characters of `instructions` that are the same on every call of this kind. The OpenAI
+   * Responses adapter caches only this part, so dynamic state is never written to the cache.
+   */
+  cacheablePrefixChars?: number;
+  /** Reasoning effort for models that take one; left out, the provider default applies. */
+  reasoningEffort?: "none" | "low";
   signal?: AbortSignal;
 }
 
@@ -28,6 +35,8 @@ export interface TokenUsage {
   outputTokens: number;
   totalTokens: number;
   cachedTokens?: number;
+  /** Input tokens written to the prompt cache, billed above the normal input rate. */
+  cacheWriteTokens?: number;
 }
 
 export interface ModelResponse {

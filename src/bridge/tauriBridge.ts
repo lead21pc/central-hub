@@ -388,17 +388,41 @@ export async function cliCodexTurn(
   }
 }
 
+export interface SafeFetchOptions {
+  browserLike?: boolean;
+  maxBytes?: number;
+  allowPdf?: boolean;
+}
+
 export async function safeFetchWebPage(
   url: string,
   timeoutSecs?: number,
   signal?: AbortSignal,
-  turnId?: string
+  turnId?: string,
+  opts: SafeFetchOptions = {}
 ): Promise<SafeFetchResult> {
   const requestId = makeRequestId("fetch", turnId);
   return runWithNativeCancel(requestId, signal, () =>
-    invoke<SafeFetchResult>("safe_fetch_web_page", { requestId, url, timeoutSecs })
+    invoke<SafeFetchResult>("safe_fetch_web_page", { requestId, url, timeoutSecs, ...opts })
   );
 }
+
+/* ---------- AIS store (SQLite) ---------- */
+
+export interface StoredPageHit {
+  hash: string;
+  url: string;
+  snippet: string;
+}
+
+export const aisStore = {
+  putPage: (hash: string, url: string, text: string) => invoke<void>("ais_page_put", { hash, url, text }),
+  getPage: (hash: string) => invoke<string | null>("ais_page_get", { hash }),
+  searchPages: (query: string, limit?: number) => invoke<StoredPageHit[]>("ais_page_search", { query, limit }),
+  listCases: () => invoke<string[]>("ais_case_list"),
+  saveCase: (id: string, json: string) => invoke<void>("ais_case_save", { id, json }),
+  removeCase: (id: string) => invoke<void>("ais_case_remove", { id }),
+};
 
 export async function braveWebSearch(
   query: string,

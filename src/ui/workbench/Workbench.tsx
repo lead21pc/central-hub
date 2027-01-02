@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Registry, Services } from "../../core/registry";
 import { SLOTS } from "../../core/slots";
 import { approveStep, DEFAULT_CAP_USD, proposeStep, runStep, skipStep, startNewTurn } from "../../core/steps/engine";
@@ -12,6 +12,8 @@ import { SlotPanel } from "./SlotPanel";
 import { SourceBoard } from "./SourceBoard";
 import { CostMeter, StepQueue } from "./StepQueue";
 import { useT } from "./text";
+import { nextLoopStep } from "../../transforms/aisLoop";
+import { PageSearch } from "./PageSearch";
 
 const DEPTHS: Depth[] = ["NORMAL", "THOROUGH", "EXTENSIVE"];
 const MODE_LABEL = { VERIFY: "VERIFY · kiểm khẳng định", RESEARCH: "RESEARCH · nghiên cứu", EXPLORE: "EXPLORE · khám phá", IDENTIFY: "IDENTIFY · nhận dạng" } as const;
@@ -24,6 +26,8 @@ export interface WorkbenchProps {
   store?: CaseStore;
   capUsd?: number;
   now?: () => string;
+  /** Controls the host adds to the header, such as the loop model picker. */
+  toolbar?: ReactNode;
 }
 
 export function emptyCase(niche: NicheId, now: string, registry: Registry): Case {
@@ -192,7 +196,7 @@ function Composer({ c, onAdd }: { c: Case; onAdd: (text: string) => void }) {
   );
 }
 
-export function Workbench({ registry, services, initialCases, store, capUsd = DEFAULT_CAP_USD, now = () => new Date().toISOString() }: WorkbenchProps) {
+export function Workbench({ registry, services, initialCases, store, capUsd = DEFAULT_CAP_USD, now = () => new Date().toISOString(), toolbar }: WorkbenchProps) {
   const t = useT();
   const [cases, setCases] = useState<Case[]>(initialCases);
   const [caseId, setCaseId] = useState<string>(initialCases[0]?.id ?? "");
@@ -231,13 +235,15 @@ export function Workbench({ registry, services, initialCases, store, capUsd = DE
     const row = view.rows.find((r) => r.id === rowId);
     if (row) setSelected(row.ref);
   };
-  const queue = (transformId: string) => update(c.id, (x) => proposeStep(registry, x, transformId, [entity], now()));
+  const env = { model: services.modelName };
+  const queue = (transformId: string, inputs: EntityRef[] = [entity]) => update(c.id, (x) => proposeStep(registry, x, transformId, inputs, now(), env));
   const approve = async (stepId: string) => {
     const next = update(c.id, (x) => approveStep(x, stepId, capUsd));
     if (next?.steps.find((s) => s.id === stepId)?.status !== "approved") return;
-    const done = await runStep(registry, next, stepId, services);
+    const done = await runStep(registry, next, stepId, services, undefined, capUsd);
     update(c.id, () => done);
   };
+  const nextStep = nextLoopStep(c);
 
   const groups = registry.listNiches().map((m) => ({ m, items: cases.filter((x) => x.niche === m.id) })).filter((g) => g.items.length);
 
@@ -257,6 +263,7 @@ export function Workbench({ registry, services, initialCases, store, capUsd = DE
             </button>
           ))}
           <CostMeter c={c} capUsd={capUsd} onNewTurn={() => update(c.id, (x) => startNewTurn(x, now()))} />
+          {toolbar}
         </div>
       </header>
       <div className="ais-body">
@@ -298,7 +305,9 @@ export function Workbench({ registry, services, initialCases, store, capUsd = DE
           ) : null}
           <ClueBoard c={c} onAnswer={(q, k) => update(c.id, (x) => answerQuestion(x, q, k, now()))} />
           <SourceBoard c={c} selectedId={entity.kind === "source" ? entity.id : undefined} onSelect={(id) => setSelected({ kind: "source", id })} />
-          <StepQueue c={c} onApprove={(id) => void approve(id)} onSkip={(id) => update(c.id, (x) => skipStep(x, id))} />
+          <PageSearch pages={services.pages} onAdd={(url) => update(c.id, (x) => addSource(x, url, now()))} />
+          <StepQueue c={c} onApprove={(id) => void approve(id)} onSkip={(id) => update(c.id, (x) => skipStep(x, id))}
+            next={c.sample ? null : nextStep} onProposeNext={() => nextStep && queue(nextStep.transformId, nextStep.inputs)} />
           <Notes c={c} />
         </main>
         <DetailsPane c={c} entity={entity} registry={registry} onQueue={queue} onAddQuote={(sourceId, text) => update(c.id, (x) => addQuote(x, sourceId, text, now()))} />

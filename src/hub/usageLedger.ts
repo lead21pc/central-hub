@@ -59,7 +59,7 @@ export function parseUsageLedger(raw: string | null | undefined): UsageLedger {
       || !Number.isFinite(Date.parse(r.timestamp))
       || r.id !== usageRecordId(r.turnId, r.phase, r.profileId)
       || (r.completeness !== "unknown" && !r.usage)
-      || (r.usage && ![r.usage.inputTokens, r.usage.outputTokens, r.usage.totalTokens, r.usage.cachedTokens ?? 0]
+      || (r.usage && ![r.usage.inputTokens, r.usage.outputTokens, r.usage.totalTokens, r.usage.cachedTokens ?? 0, r.usage.cacheWriteTokens ?? 0]
         .every((n) => typeof n === "number" && Number.isFinite(n) && n >= 0))) {
       throw new Error("Invalid usage ledger record");
     }
@@ -68,7 +68,8 @@ export function parseUsageLedger(raw: string | null | undefined): UsageLedger {
       ...(typeof r.sessionId === "string" ? { sessionId: r.sessionId } : {}),
       executorKind: r.executorKind, phase: r.phase, completeness: r.completeness,
       ...(r.usage ? { usage: { inputTokens: r.usage.inputTokens, outputTokens: r.usage.outputTokens,
-        totalTokens: r.usage.totalTokens, ...(r.usage.cachedTokens !== undefined ? { cachedTokens: r.usage.cachedTokens } : {}) } } : {}),
+        totalTokens: r.usage.totalTokens, ...(r.usage.cachedTokens !== undefined ? { cachedTokens: r.usage.cachedTokens } : {}),
+        ...(r.usage.cacheWriteTokens !== undefined ? { cacheWriteTokens: r.usage.cacheWriteTokens } : {}) } } : {}),
     };
   });
   return { ...upsertUsage(EMPTY_LEDGER, records), ...(obj.incompleteBefore ? { incompleteBefore: obj.incompleteBefore } : {}) };

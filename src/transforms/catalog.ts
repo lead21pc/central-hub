@@ -1,6 +1,7 @@
-import { estimateModelStep, modelCostUsd, SERVICE_PRICES } from "../core/pricing";
+import { estimateModelStep, SERVICE_PRICES, usageCostUsd } from "../core/pricing";
 import type { Transform } from "../core/registry";
 import type { Case, CostEstimate, EntityRef } from "../core/types";
+import { braveSearch, extractFindings, findCounterevidence, findIndependentSource } from "./aisLoop";
 import { readPage, verifyQuote } from "./readAndVerify";
 
 const free = (basis: string): CostEstimate => ({ usd: 0, basis });
@@ -49,7 +50,7 @@ export const legacyAsk: Transform = {
     const question = legacyQuestion(ctx.case, ctx.inputs);
     const result = await ctx.services.legacyAsk(question, ctx.signal);
     const usage = result.usage;
-    const usd = usage ? modelCostUsd(result.model, usage.inputTokens, usage.outputTokens, usage.cachedTokens ?? 0) : null;
+    const usd = usage ? usageCostUsd(result.model, usage) : null;
     const now = ctx.services.now?.() ?? new Date().toISOString();
     return {
       add: { notes: [{ id: `note_${Date.parse(now).toString(36)}`, label: `Pipeline cũ · ${result.model} · chưa kiểm`, text: result.answer, createdAt: now }] },
@@ -68,11 +69,12 @@ const notYet = (t: Omit<Transform, "run">): Transform => t;
 
 export const TRANSFORMS: Transform[] = [
   legacyAsk,
+  braveSearch,
   readPage,
+  extractFindings,
   verifyQuote,
-  notYet({ id: "brave-search", label: "Tìm qua Brave", description: "Bốn truy vấn, chỉ trả về ứng viên nguồn, chưa tính là đã đọc.", appliesTo: ["case", "claim", "candidate", "clue"], niches: "all", milestone: "M3", estimate: () => brave(4) }),
-  notYet({ id: "find-counterevidence", label: "Tìm phản chứng", description: "Tìm nguồn nói ngược lại.", appliesTo: ["claim", "candidate"], niches: "all", milestone: "M3", estimate: () => plus(brave(2), estimateModelStep("gpt-6.1-terra", 12_000, 600)) }),
-  notYet({ id: "find-independent-source", label: "Tìm nguồn độc lập", description: "Tìm nguồn khác gốc với nguồn đã có.", appliesTo: ["claim", "candidate", "offer"], niches: "all", milestone: "M3", estimate: () => plus(brave(2), estimateModelStep("gpt-6.1-terra", 12_000, 600)) }),
+  findCounterevidence,
+  findIndependentSource,
   notYet({ id: "clarify-request", label: "Làm rõ yêu cầu (AT)", description: "Lập TaskSpec từ yêu cầu của bạn để bạn duyệt.", appliesTo: ["case"], niches: "all", milestone: "M4", estimate: () => estimateModelStep("gpt-6-luna", 3_000, 800) }),
   notYet({ id: "check-hard-conditions", label: "Kiểm điều kiện HARD", description: "Loại mục vi phạm điều kiện HARD, ghi lý do.", appliesTo: ["offer", "case"], niches: ["shopping", "food"], milestone: "M4", estimate: () => free("Runs in code, 0 tokens") }),
   notYet({ id: "cover-channels", label: "Phủ thêm kênh bán", description: "Tìm cùng sản phẩm ở các kênh chưa phủ.", appliesTo: ["offer", "case"], niches: ["shopping"], milestone: "M4", estimate: () => plus(brave(4), estimateModelStep("gpt-6.1-terra", 20_000, 800)) }),

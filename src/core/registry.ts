@@ -1,4 +1,5 @@
 import type { TokenUsage } from "../adapters/types";
+import type { ModelRead, Verdict } from "./types";
 import type {
   Case,
   CostEstimate,
@@ -74,7 +75,40 @@ export interface Services {
   readPage?: (url: string, signal?: AbortSignal) => Promise<ReadPageResult>;
   /** Page texts as read, by hash. Quotes are checked against these, never a new fetch. */
   pages?: import("./read/pageStore").PageStore;
+  /** One model call of the AIS loop, on the model chosen for the loop. */
+  model?: (call: LoopModelCall) => Promise<LoopModelResult>;
+  /** The model the loop runs on, for estimates. Default gpt-6.1-terra. */
+  modelName?: string;
+  /** Web search (Brave). Results are leads, never reads. */
+  search?: (query: string, count: number, signal?: AbortSignal) => Promise<SearchHit[]>;
   now?: () => string;
+}
+
+export interface LoopModelCall {
+  /** Rules of this kind of call. The same text on every call of the kind, so the provider can cache it. */
+  instructions: string;
+  /** The data of this call. */
+  input: string;
+  schema: Record<string, unknown>;
+  effort: "none" | "low";
+  signal?: AbortSignal;
+}
+
+export interface LoopModelResult {
+  text: string;
+  model: string;
+  usage?: TokenUsage;
+}
+
+export interface SearchHit {
+  title: string;
+  url: string;
+  description: string;
+}
+
+/** What estimates may know beyond the case. */
+export interface EstimateEnv {
+  model?: string;
 }
 
 export interface ReadPageResult {
@@ -91,6 +125,10 @@ export interface TransformContext {
   inputs: EntityRef[];
   services: Services;
   signal?: AbortSignal;
+  /** Id of the step being run. */
+  stepId?: string;
+  /** Money this step may still spend before the turn reaches its cap. Steps that meter as they go stop here. */
+  capLeftUsd?: number;
 }
 
 /** Additions a transform makes to a case. Transforms add; they never rewrite what is there. */
@@ -105,6 +143,11 @@ export interface CaseAdditions {
   offers?: Case["offers"];
   /** Results of code checks on quotes already in the case. Only `verified` and `offset` change. */
   quoteChecks?: Array<{ quoteId: string; verified: Quote["verified"]; offset?: number }>;
+  modelReads?: ModelRead[];
+  /** Sources found to be copies of another origin. Only `originGroup` changes. */
+  sourceGroups?: Array<{ sourceId: string; originGroup: string }>;
+  /** New verdicts of claims already in the case, with the quotes that carry them. Checked by the evidence rules. */
+  claimUpdates?: Array<{ claimId: string; verdict: Verdict; quoteIds: string[]; readIds?: string[] }>;
 }
 
 export interface TransformResult {
@@ -126,7 +169,7 @@ export interface Transform {
   milestone: Milestone;
   /** Name of a paid third-party service, if the step calls one. */
   thirdParty?: string;
-  estimate(c: Case, inputs: EntityRef[]): CostEstimate;
+  estimate(c: Case, inputs: EntityRef[], env?: EstimateEnv): CostEstimate;
   /** Absent until the transform is plugged in. */
   run?: (ctx: TransformContext) => Promise<TransformResult>;
 }
@@ -139,6 +182,8 @@ export interface SourceAdapter {
   milestone: Milestone;
   thirdParty?: string;
   fetch?: (target: string, signal?: AbortSignal) => Promise<ReadPageResult>;
+  /** Search adapters (Brave) return leads to read, never page text. */
+  search?: (query: string, count: number, signal?: AbortSignal) => Promise<SearchHit[]>;
 }
 
 export interface Verifier {
@@ -200,5 +245,5 @@ export class Registry {
 }
 
 export const transformPlugged = (t: Transform): boolean => typeof t.run === "function";
-export const adapterPlugged = (a: SourceAdapter): boolean => typeof a.fetch === "function";
+export const adapterPlugged = (a: SourceAdapter): boolean => typeof a.fetch === "function" || typeof a.search === "function";
 export const verifierPlugged = (v: Verifier): boolean => typeof v.check === "function";

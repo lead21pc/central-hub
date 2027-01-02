@@ -51,7 +51,8 @@ export function TraceSourceLink({
 
 function formatUsage(u?: TokenUsage): string {
   if (!u) return "không có dữ liệu";
-  const cached = u.cachedTokens ? `, cached ${u.cachedTokens.toLocaleString("en-US")}` : "";
+  const cached = (u.cachedTokens ? `, cached ${u.cachedTokens.toLocaleString("en-US")}` : "")
+    + (u.cacheWriteTokens ? `, cache write ${u.cacheWriteTokens.toLocaleString("en-US")}` : "");
   return `in ${u.inputTokens.toLocaleString("en-US")} · out ${u.outputTokens.toLocaleString("en-US")} · tổng ${u.totalTokens.toLocaleString("en-US")}${cached}`;
 }
 

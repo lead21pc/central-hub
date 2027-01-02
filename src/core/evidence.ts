@@ -142,3 +142,30 @@ export function quoteContext(c: Case, quoteId: string) {
   const source = read ? c.sources.find((s) => s.id === read.sourceId) : undefined;
   return { quote, read, source };
 }
+
+/**
+ * The verdict a claim's evidence carries, worked out in code. Quotes count only once the verifier
+ * found them in the stored page. A finding read in a page speaks for or against the claim it is
+ * linked to; the claim's own quotes speak for it. Both sides give CONFLICTED.
+ */
+export function assessClaim(c: Pick<Case, "claims" | "quotes" | "reads">, claimId: string): { verdict: Verdict; quoteIds: string[] } | null {
+  const claim = c.claims.find((x) => x.id === claimId);
+  if (!claim) return null;
+  const quotes = new Map(c.quotes.map((q) => [q.id, q]));
+  const reads = new Map(c.reads.map((r) => [r.id, r]));
+  const verified = (id: string) => {
+    const q = quotes.get(id);
+    return !!q && q.verified === "verified" && quoteCanSupport(q, reads.get(q.readRecordId));
+  };
+  const linked = c.claims.filter((x) => x.stance?.claimId === claimId);
+  // A claim's list also holds the quotes of its linked findings; those count on the finding's side only.
+  const viaFindings = new Set(linked.flatMap((x) => x.quoteIds));
+  const own = claim.quoteIds.filter((id) => !viaFindings.has(id));
+  const supports = [...own, ...linked.filter((x) => x.stance!.relation === "supports").flatMap((x) => x.quoteIds)].filter(verified);
+  const against = linked.filter((x) => x.stance!.relation === "contradicts").flatMap((x) => x.quoteIds).filter(verified);
+  const quoteIds = [...new Set([...supports, ...against])];
+  if (supports.length && against.length) return { verdict: "CONFLICTED", quoteIds };
+  if (supports.length) return { verdict: "TRUE", quoteIds };
+  if (against.length) return { verdict: "FALSE", quoteIds };
+  return { verdict: (claim.readIds?.length ?? 0) > 0 ? "INSUFFICIENT" : claim.verdict === "UNCHECKED" ? "UNCHECKED" : "INSUFFICIENT", quoteIds: claim.quoteIds };
+}

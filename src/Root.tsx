@@ -1,11 +1,16 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { App } from "./App";
 import { createDefaultRegistry } from "./core/defaultRegistry";
 import type { Services } from "./core/registry";
-import { JsonLocalCaseStore } from "./core/store/caseStore";
-import { LocalPageStore } from "./core/read/pageStore";
-import { safeFetchWebPage } from "./bridge/tauriBridge";
+import { JsonLocalCaseStore, type CaseStore } from "./core/store/caseStore";
+import { LocalPageStore, type PageStore } from "./core/read/pageStore";
+import { migrateLocalToSqlite, SqliteCaseStore, SqlitePageStore } from "./core/store/sqliteStore";
+import { aisStore, safeFetchWebPage } from "./bridge/tauriBridge";
 import { createPageReader } from "./sources/pageReader";
+import { braveSearchViaTauri, createLoopModelViaTauri, defaultLoopChoice, loadLoopChoice, saveLoopChoice, type LoopModelChoice } from "./transforms/loopServices";
+import { LOOP_MODEL_DEFAULT } from "./transforms/aisLoop";
+import type { ProfileChoice } from "./transforms/legacyAskService";
+import { LoopModelPicker } from "./ui/workbench/LoopModelPicker";
 import { sampleCases } from "./niches/fixtures";
 import { legacyAskViaTauri, listProfilesViaTauri, runLegacyTurnViaTauri } from "./transforms/legacyAskService";
 import { DEFAULT_CAP_USD } from "./core/steps/engine";
@@ -52,11 +57,45 @@ export function Root() {
     return q === "chat" || q === "measure" ? q : "workbench";
   });
   const [chatMounted, setChatMounted] = useState(tab === "chat");
-  const pages = useMemo(() => new LocalPageStore(window.localStorage), []);
-  const readPage = useMemo(() => (inTauri() ? createPageReader(safeFetchWebPage, pages) : undefined), [pages]);
-  const registry = useMemo(() => createDefaultRegistry({ readPage }), [readPage]);
-  const store = useMemo(() => new JsonLocalCaseStore(window.localStorage), []);
-  const services = useMemo<Services>(() => ({ pages, ...(inTauri() ? { legacyAsk: legacyAskViaTauri, readPage } : {}) }), [pages, readPage]);
+  // The desktop app keeps cases and pages in SQLite; a plain browser (development) uses local storage.
+  const { pages, store } = useMemo<{ pages: PageStore; store: CaseStore }>(() => {
+    const localPages = new LocalPageStore(window.localStorage);
+    const localCases = new JsonLocalCaseStore(window.localStorage);
+    if (!inTauri()) return { pages: localPages, store: localCases };
+    const sqlPages = new SqlitePageStore(aisStore);
+    const sqlCases = new SqliteCaseStore(aisStore);
+    const migrated = migrateLocalToSqlite(window.localStorage, localCases, localPages, localPages.hashes(), sqlCases, sqlPages)
+      .catch((error) => { console.warn("Local cases were not copied to SQLite; they stay in local storage:", error); return null; });
+    const store: CaseStore = {
+      kind: "sqlite",
+      list: async () => { await migrated; return sqlCases.list(); },
+      save: (c) => sqlCases.save(c),
+      remove: (id) => sqlCases.remove(id),
+    };
+    return { pages: sqlPages, store };
+  }, []);
+  const readPage = useMemo(() => (inTauri()
+    ? createPageReader((url, t, signal, opts) => safeFetchWebPage(url, t, signal, undefined, opts), pages)
+    : undefined), [pages]);
+  const search = useMemo(() => (inTauri() ? braveSearchViaTauri : undefined), []);
+  const registry = useMemo(() => createDefaultRegistry({ readPage, search }), [readPage, search]);
+  const [profiles, setProfiles] = useState<ProfileChoice[]>([]);
+  const [loopChoice, setLoopChoice] = useState<LoopModelChoice | null>(() => loadLoopChoice(window.localStorage));
+  const choiceRef = useRef(loopChoice);
+  choiceRef.current = loopChoice;
+  useEffect(() => {
+    if (!inTauri()) return;
+    void listProfilesViaTauri().then((list) => {
+      setProfiles(list);
+      setLoopChoice((cur) => (cur && list.some((p) => p.id === cur.profileId && p.kind === "openai-compatible") ? cur : defaultLoopChoice(list)));
+    }).catch(() => undefined);
+  }, []);
+  const changeLoopChoice = (c: LoopModelChoice) => { setLoopChoice(c); saveLoopChoice(window.localStorage, c); };
+  const loopModel = useMemo(() => (inTauri() ? createLoopModelViaTauri(() => choiceRef.current) : undefined), []);
+  const services = useMemo<Services>(() => ({
+    pages, modelName: loopChoice?.model ?? LOOP_MODEL_DEFAULT,
+    ...(inTauri() ? { legacyAsk: legacyAskViaTauri, readPage, ...(search ? { search } : {}), ...(loopModel ? { model: loopModel } : {}) } : {}),
+  }), [pages, readPage, search, loopModel, loopChoice]);
   const cases = useMemo(() => sampleCases(), []);
   const runTurn = useMemo<RunTurn | undefined>(() => (inTauri()
     ? async (q, signal, profileId) => runLegacyTurnViaTauri(q, { sessionId: "baseline", signal, capUsd: DEFAULT_CAP_USD, profileId, requirePrice: true })
@@ -81,7 +120,8 @@ export function Root() {
           <LanguageSwitch value={lang} onChange={changeLang} />
         </div>
         <div className="ais-tab-body" hidden={tab !== "workbench"}>
-          <Workbench registry={registry} services={services} initialCases={cases} store={store} />
+          <Workbench registry={registry} services={services} initialCases={cases} store={store}
+            toolbar={inTauri() ? <LoopModelPicker profiles={profiles} value={loopChoice} onChange={changeLoopChoice} /> : undefined} />
         </div>
         <div className="ais-tab-body ais-measure-tab" hidden={tab !== "measure"}>
           <MeasurePanel runTurn={runTurn} listProfiles={listProfiles} storage={window.localStorage} appVersion={APP_VERSION} />

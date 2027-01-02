@@ -100,8 +100,8 @@ export async function runLegacyTurnViaTauri(question: string, opts: LegacyTurnOp
   signal?.addEventListener("abort", onOuterAbort, { once: true });
   if (signal?.aborted) stop.abort();
   const spentUsd = () => {
-    const sum = usageRecords.reduce((a, r) => ({ i: a.i + (r.usage?.inputTokens ?? 0), o: a.o + (r.usage?.outputTokens ?? 0), c: a.c + (r.usage?.cachedTokens ?? 0) }), { i: 0, o: 0, c: 0 });
-    return modelCostUsd(profile.model, sum.i, sum.o, sum.c);
+    const sum = usageRecords.reduce((a, r) => ({ i: a.i + (r.usage?.inputTokens ?? 0), o: a.o + (r.usage?.outputTokens ?? 0), c: a.c + (r.usage?.cachedTokens ?? 0), w: a.w + (r.usage?.cacheWriteTokens ?? 0) }), { i: 0, o: 0, c: 0, w: 0 });
+    return modelCostUsd(profile.model, sum.i, sum.o, sum.c, sum.w);
   };
   let capped = false;
   try {

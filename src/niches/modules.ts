@@ -8,7 +8,7 @@ export const verifyModule: NicheModule = {
   packageLabel: "Technical",
   modes: ["VERIFY"],
   rulesMilestone: "M4",
-  preferredTransforms: ["verify-quote", "find-independent-source", "find-counterevidence", "read-page", "legacy-ask"],
+  preferredTransforms: ["brave-search", "read-page", "extract-findings", "find-counterevidence", "find-independent-source", "verify-quote", "legacy-ask"],
   view: (c) => ({
     title: "Phán quyết theo từng khẳng định",
     columns: [{ id: "title", label: "Khẳng định", track: "minmax(0, 2.2fr)" }, ...CLAIM_COLUMNS],
@@ -24,7 +24,7 @@ export const researchModule: NicheModule = {
   packageLabel: "Nhiều gói",
   modes: ["RESEARCH"],
   rulesMilestone: "M4",
-  preferredTransforms: ["brave-search", "read-page", "find-independent-source", "legacy-ask"],
+  preferredTransforms: ["brave-search", "read-page", "extract-findings", "find-counterevidence", "find-independent-source", "legacy-ask"],
   view: (c) => ({
     title: "Câu hỏi con và độ phủ",
     columns: [

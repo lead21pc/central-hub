@@ -1,5 +1,5 @@
 import { normalizeForMatch } from "../core/read/normalize";
-import { modelCostUsd, SERVICE_PRICES } from "../core/pricing";
+import { SERVICE_PRICES, usageCostUsd } from "../core/pricing";
 import type { InformationSource } from "../hub/taskState";
 import type { CurrentTurnTrace } from "../hub/types";
 import type { BaselineCase } from "./baselineCases";
@@ -29,6 +29,8 @@ export interface CaseResult {
   inputTokens: number;
   outputTokens: number;
   cachedTokens: number;
+  /** Input tokens written to the prompt cache (billed at 1.25 times the input rate). Absent in older runs. */
+  cacheWriteTokens?: number;
   modelUsd: number | null;
   braveCalls: number;
   totalUsd: number | null;
@@ -66,7 +68,7 @@ function urlKey(u: string): string {
 const VI_COMMON = new Set(["Trang", "Theo", "Nguồn", "Phim", "Bài", "Anh", "Trung", "Nhật", "Pháp", "Tây", "Ban", "Nha", "Bồ", "Đào", "Đức", "Việt", "Nam", "Hàn", "Quốc", "Mục", "Bản", "Danh", "Sách", "Các", "Nội", "Dung", "Kết", "Quả", "Mỹ", "Ý", "Nga", "Thái", "Lan"]);
 const ASCII_WORD = /^[A-Za-z][A-Za-z'-]*$/;
 /** A finding that says something is absent names it without quoting it: nothing to look up. */
-const NEGATION = /(?<!\p{L})(không có|không thấy|không nêu|không liệt kê|chưa thấy|not (?:found|listed|mentioned)|no (?:entry|mention)|does not (?:list|mention|include))(?!\p{L})/iu;
+const NEGATION = /(?<!\p{L})(không có|không tìm thấy|không thấy|không nêu|không liệt kê|chưa thấy|not (?:found|listed|mentioned)|no (?:entry|mention)|does not (?:list|mention|include))(?!\p{L})/iu;
 
 /** Numbers and capitalised names in a finding: what a mixed or invented fact usually changes. */
 export function checkableTokens(text: string): string[] {
@@ -143,13 +145,13 @@ export function analyzeTrace(answer: string, trace: CurrentTurnTrace): Flag[] {
 
 export function summarizeTurn(c: BaselineCase, answer: string, trace: CurrentTurnTrace, wallMs: number): CaseResult {
   const u = trace.totalUsage;
-  const modelUsd = u ? modelCostUsd(trace.mainModel, u.inputTokens, u.outputTokens, u.cachedTokens ?? 0) : null;
+  const modelUsd = u ? usageCostUsd(trace.mainModel, u) : null;
   const braveCalls = (trace.informationAttempts ?? []).filter((a) => a.action === "SEARCH" && a.state !== "requested").length;
   const sources = (trace.ais.sources ?? []) as InformationSource[];
   const readSources = sources.filter((s) => s.readAttemptId && s.content);
   return {
     caseId: c.id, startedAt: trace.startedAt, elapsedMs: wallMs, model: trace.mainModel,
-    inputTokens: u?.inputTokens ?? 0, outputTokens: u?.outputTokens ?? 0, cachedTokens: u?.cachedTokens ?? 0,
+    inputTokens: u?.inputTokens ?? 0, outputTokens: u?.outputTokens ?? 0, cachedTokens: u?.cachedTokens ?? 0, cacheWriteTokens: u?.cacheWriteTokens ?? 0,
     modelUsd, braveCalls, totalUsd: modelUsd === null ? null : modelUsd + braveCalls * SERVICE_PRICES.brave.usdPerCall,
     reads: {
       full: readSources.filter((s) => !isCut(s)).length,

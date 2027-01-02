@@ -95,7 +95,7 @@ pub fn has_app_data_dir_override() -> bool {
     resolve_app_data_dir_override().is_some()
 }
 
-fn app_data_path(app: &AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn app_data_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = match resolve_app_data_dir_override() {
         Some(custom) => custom,
         None => app

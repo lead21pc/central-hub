@@ -43,7 +43,7 @@ export function ResultGrid({ view, selectedId, onSelect }: { view: ResultView; s
                   {col.id === "title" ? (
                     <>
                       <strong>{r.title}</strong>
-                      {r.subtitle ? <div className="ais-quiet">{r.subtitle}</div> : null}
+                      {r.subtitle ? <div className="ais-quiet">{t(r.subtitle)}</div> : null}
                     </>
                   ) : <CellView cell={r.cells[col.id]} />}
                 </div>
